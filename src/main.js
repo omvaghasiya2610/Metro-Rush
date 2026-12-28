@@ -1,11 +1,16 @@
 import './style.css';
 import { inject, track } from '@vercel/analytics';
+import { injectSpeedInsights } from '@vercel/speed-insights';
 import { AudioManager } from './audio.js';
 import { Game } from './game.js';
 import { UIManager } from './ui.js';
 
 inject({
   mode: import.meta.env.PROD ? 'production' : 'development',
+  debug: false,
+});
+injectSpeedInsights({
+  framework: 'vite',
   debug: false,
 });
 
