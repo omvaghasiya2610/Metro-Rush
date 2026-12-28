@@ -1,0 +1,537 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#152b4f" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Metro Rush" />
+    <title>Metro Rush — Endless Subway Runner</title>
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+    <link rel="apple-touch-icon" href="./icon.svg" />
+  </head>
+  <body>
+    <main id="app">
+      <canvas
+        id="game-canvas"
+        role="img"
+        aria-label="Metro Rush endless subway runner game"
+      ></canvas>
+
+      <!-- Shared Top Resource Bar (Home & ME Garage) -->
+      <header id="top-bar" class="top-resource-bar">
+        <div class="res-pill" title="Keys">
+          <span class="res-icon key-icon" aria-hidden="true">🔑</span>
+          <span id="top-keys" class="res-val">5</span>
+        </div>
+        <div class="res-pill" title="Coins">
+          <span class="coin-dot" aria-hidden="true"></span>
+          <span id="top-coins" class="res-val">0</span>
+          <button id="btn-top-add-coins" type="button" class="res-plus" aria-label="Get coins in shop">+</button>
+        </div>
+        <div class="res-pill" title="Hoverboards">
+          <span class="res-icon board-icon-mini" aria-hidden="true">🛹</span>
+          <span id="top-boards" class="res-val">2</span>
+          <button id="btn-top-add-boards" type="button" class="res-plus" aria-label="Get hoverboards">+</button>
+        </div>
+        <div class="res-pill mult-star-pill" title="Score Multiplier">
+          <span class="res-star" aria-hidden="true">★</span>
+          <span id="top-mult" class="res-val">x1</span>
+        </div>
+        <button id="btn-top-settings" type="button" class="gear-btn" aria-label="Settings">
+          <span aria-hidden="true">⚙️</span>
+        </button>
+      </header>
+
+      <!-- Home / Lobby Screen -->
+      <section id="home-screen" class="home-overlay" aria-labelledby="home-logo">
+        <div class="home-upper">
+          <div id="home-logo-wrap" class="home-logo-wrap">
+            <h1 id="home-logo" class="arcade-logo">METRO<br />RUSH</h1>
+            <div id="home-reward-bubble" class="reward-bubble" hidden>REWARDS READY!</div>
+          </div>
+
+          <div class="home-left-stack">
+            <div class="home-score-card">
+              <span class="home-score-label">High Score</span>
+              <strong id="home-highscore" class="home-score-num">0</strong>
+            </div>
+            <button id="btn-side-missions" type="button" class="side-tile">
+              <span class="side-emoji" aria-hidden="true">🎯</span>
+              <span class="side-title">Missions</span>
+              <span id="badge-side-missions" class="notif-badge" hidden>1</span>
+            </button>
+            <button id="btn-side-events" type="button" class="side-tile">
+              <span class="side-emoji" aria-hidden="true">🏆</span>
+              <span class="side-title">Events</span>
+              <span id="badge-side-events" class="notif-badge" hidden>1</span>
+            </button>
+            <button id="btn-fullscreen" type="button" class="side-tile" aria-label="Toggle fullscreen">
+              <span class="side-emoji" aria-hidden="true">⛶</span>
+              <span id="btn-fullscreen-label" class="side-title">Fullscreen</span>
+            </button>
+          </div>
+
+          <div class="home-right-stack">
+            <button id="btn-side-daily" type="button" class="promo-pill promo-gold">
+              <span class="promo-icon" aria-hidden="true">🎁</span>
+              <span class="promo-text">
+                <strong>DAILY GIFT</strong>
+                <small id="daily-gift-status">READY!</small>
+              </span>
+            </button>
+            <button id="btn-side-mystery" type="button" class="promo-pill promo-blue">
+              <span class="promo-icon" aria-hidden="true">📦</span>
+              <span class="promo-text">
+                <strong>MYSTERY BOX</strong>
+                <small>500 🪙</small>
+              </span>
+            </button>
+            <button id="btn-side-board-preview" type="button" class="side-tile">
+              <span class="side-emoji" aria-hidden="true">🛹</span>
+              <span id="home-equipped-board" class="side-title">Starboard</span>
+            </button>
+            <button id="btn-home-tour-mode" type="button" class="side-tile">
+              <span id="home-tour-icon" class="side-emoji" aria-hidden="true">🌆</span>
+              <span id="home-tour-label" class="side-title">Classic</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="home-bottom">
+          <div class="prerun-boosters" aria-label="Pre-run boosters">
+            <button id="btn-prerun-headstart" type="button" class="prerun-chip chip-orange">
+              <span aria-hidden="true">🚀</span>
+              <span class="prerun-chip-text">
+                <strong>Headstart</strong>
+                <small id="prerun-headstart-sub">x1 · Tap to Arm</small>
+              </span>
+            </button>
+            <button id="btn-prerun-scoreboost" type="button" class="prerun-chip chip-blue">
+              <span aria-hidden="true">⭐</span>
+              <span class="prerun-chip-text">
+                <strong>+5x Score</strong>
+                <small id="prerun-scoreboost-sub">x1 · Tap to Arm</small>
+              </span>
+            </button>
+          </div>
+
+          <button id="btn-tap-play" type="button" class="tap-to-play-btn">
+            Tap to Play
+          </button>
+
+          <nav class="bottom-nav" aria-label="Main menu sections">
+            <button id="nav-missions" type="button" class="nav-tile">
+              <span class="nav-art nav-art-missions" aria-hidden="true">★</span>
+              <span class="nav-label">MISSIONS</span>
+              <span id="badge-nav-missions" class="notif-badge" hidden>1</span>
+            </button>
+            <button id="nav-me" type="button" class="nav-tile">
+              <span class="nav-art nav-art-me" aria-hidden="true">🧢</span>
+              <span class="nav-label">ME</span>
+            </button>
+            <button id="nav-shop" type="button" class="nav-tile">
+              <span class="nav-art nav-art-shop" aria-hidden="true">🛒</span>
+              <span class="nav-label">SHOP</span>
+              <span id="badge-nav-shop" class="notif-badge" hidden>!</span>
+            </button>
+            <button id="nav-events" type="button" class="nav-tile">
+              <span class="nav-art nav-art-events" aria-hidden="true">⚡</span>
+              <span class="nav-label">EVENTS</span>
+              <span id="badge-nav-events" class="notif-badge" hidden>1</span>
+            </button>
+          </nav>
+        </div>
+      </section>
+
+      <!-- ME Wardrobe / Board Garage Screen -->
+      <section id="me-screen" class="me-screen" hidden aria-label="Characters, Boards, and Upgrades">
+        <div id="me-stage-area" class="me-stage-area">
+          <h1 id="me-showcase-title" class="me-showcase-title">Starboard</h1>
+
+          <div class="me-stage-controls">
+            <div class="me-stage-left-col">
+              <button id="btn-me-camera" type="button" class="stage-square-btn" aria-label="Change showcase camera angle">
+                📷
+              </button>
+              <div id="me-rotate-hint" class="rotate-hint-pill">⟳ Drag 3D model to rotate</div>
+            </div>
+
+            <div id="me-board-abilities" class="board-ability-column" aria-label="Board special powers"></div>
+          </div>
+
+          <button id="btn-me-primary" type="button" class="me-primary-btn">
+            EQUIPPED
+          </button>
+        </div>
+
+        <div class="me-drawer">
+          <div id="me-filter-bar" class="me-filter-bar">
+            <label for="me-filter-select" class="visually-hidden">Filter items</label>
+            <select id="me-filter-select" class="me-filter-select">
+              <option value="default">Default</option>
+              <option value="owned">Owned</option>
+              <option value="powers">Special Powers</option>
+            </select>
+            <label for="me-search-input" class="visually-hidden">Search products</label>
+            <input
+              id="me-search-input"
+              type="search"
+              class="me-search-input"
+              placeholder="Search..."
+            />
+          </div>
+
+          <div id="me-grid-scroll" class="me-grid-scroll">
+            <div id="me-grid" class="me-grid"></div>
+          </div>
+
+          <div class="me-tabs-footer">
+            <div class="me-tablist" role="tablist" aria-label="Wardrobe categories">
+              <button type="button" role="tab" id="tab-characters" data-tab="characters" aria-selected="false">
+                Characters
+              </button>
+              <button type="button" role="tab" id="tab-boards" data-tab="boards" aria-selected="true">
+                Boards
+              </button>
+              <button type="button" role="tab" id="tab-upgrades" data-tab="upgrades" aria-selected="false">
+                Upgrades
+              </button>
+              <button type="button" role="tab" id="tab-collections" data-tab="collections" aria-selected="false">
+                Collections
+              </button>
+            </div>
+            <button id="btn-me-close" type="button" class="circle-close-btn" aria-label="Close wardrobe">
+              ✕
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- In-Game HUD -->
+      <section id="hud" class="hud" hidden aria-label="Game status">
+        <div id="speed-fx-layer" class="speed-fx-layer" aria-hidden="true">
+          <div class="speed-lines-ring"></div>
+        </div>
+        <div id="focus-vignette" class="focus-vignette" hidden aria-hidden="true"></div>
+
+        <div class="hud-header-group">
+          <div class="hud-top">
+            <div class="hud-left-actions">
+              <button id="btn-pause" type="button" class="hud-icon-btn" aria-label="Pause game">
+                <svg aria-hidden="true" viewBox="0 0 24 24" width="22" height="22">
+                  <rect x="6" y="4" width="4" height="16" rx="1.2" fill="currentColor" />
+                  <rect x="14" y="4" width="4" height="16" rx="1.2" fill="currentColor" />
+                </svg>
+              </button>
+              <button
+                id="btn-hud-mute"
+                type="button"
+                class="hud-icon-btn"
+                aria-label="Toggle sound"
+                aria-pressed="false"
+              >
+                <svg aria-hidden="true" viewBox="0 0 24 24" width="22" height="22">
+                  <path
+                    d="M11 5L6 9H2v6h4l5 4V5zM15.5 8.5a5 5 0 010 7M18.5 6a8.5 8.5 0 010 12"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                  />
+                </svg>
+              </button>
+              <button
+                id="btn-hud-camera"
+                type="button"
+                class="hud-cam-btn"
+                aria-label="Switch camera mode"
+              >
+                📷 Chase
+              </button>
+            </div>
+
+            <div class="hud-stats">
+              <div class="stat-pill score-pill">
+                <span id="hud-multiplier" class="multiplier-badge">1x</span>
+                <span id="hud-score" class="stat-value">0</span>
+              </div>
+              <div class="stat-row-sub">
+                <div class="stat-pill coin-pill">
+                  <span class="coin-dot" aria-hidden="true"></span>
+                  <span id="hud-coins" class="stat-value">0</span>
+                </div>
+                <button
+                  id="btn-hud-board"
+                  type="button"
+                  class="board-pill"
+                  aria-label="Activate hoverboard"
+                >
+                  <span aria-hidden="true">🛹</span>
+                  <span id="hud-boards" class="stat-value">0</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div id="hud-word-pill" class="hud-word-pill" hidden aria-label="Daily Word Hunt progress"></div>
+          <div id="hud-mode-pill" class="hud-mode-pill" hidden aria-live="polite"></div>
+
+          <div id="hud-stumble-banner" class="stumble-banner" hidden role="status">
+            <span class="stumble-title">STUMBLED! RECOVERING…</span>
+            <progress id="hud-stumble-bar" class="stumble-progress" max="4" value="4"></progress>
+          </div>
+        </div>
+
+        <div id="hud-toast-region" class="hud-toast-region" role="region" aria-label="Run notifications" aria-live="polite"></div>
+        <div id="hud-popups" class="hud-popups" aria-live="polite"></div>
+
+        <div class="hud-bottom-row">
+          <div id="hud-powerups" class="hud-powerups" aria-label="Active power-ups"></div>
+
+          <div class="hud-bottom-right">
+            <div id="hud-quick-boosts" class="hud-quick-boosts" hidden>
+              <button id="btn-use-headstart" type="button" class="quick-boost-btn boost-orange">
+                🚀 Headstart (<span id="hud-headstart-count">0</span>)
+              </button>
+              <button id="btn-use-scoreboost" type="button" class="quick-boost-btn boost-blue">
+                ⭐ +5x Score (<span id="hud-scoreboost-count">0</span>)
+              </button>
+            </div>
+
+            <button
+              id="btn-hud-focus"
+              type="button"
+              class="focus-meter-btn"
+              aria-label="Activate Focus slow motion"
+              disabled
+            >
+              <span class="focus-meter-head">
+                <span>⚡ FOCUS</span>
+                <span id="hud-focus-label">0%</span>
+              </span>
+              <progress id="hud-focus-bar" class="focus-progress" max="100" value="0"></progress>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Photo Mode Framing Overlay -->
+      <section id="photo-overlay" class="photo-overlay" hidden aria-label="Photo mode camera framing">
+        <div class="photo-top-hint">📸 Drag anywhere to orbit camera</div>
+        <div class="photo-actions-bar">
+          <button id="btn-photo-snap" type="button" class="btn-primary">📸 Take Snapshot</button>
+          <button id="btn-photo-exit" type="button" class="btn-secondary">↩ Back</button>
+        </div>
+      </section>
+
+      <!-- Shop Modal (Screenshots 2 & 3) -->
+      <dialog id="shop-dialog" class="arcade-sheet-dialog" closedby="any" aria-labelledby="shop-title">
+        <div class="sheet-top-bar">
+          <div class="sheet-currencies">
+            <span class="sheet-cur">🔑 <strong id="shop-keys">0</strong></span>
+            <span class="sheet-cur">🪙 <strong id="shop-coins">0</strong></span>
+            <span class="sheet-cur">🛹 <strong id="shop-boards">0</strong></span>
+          </div>
+          <form method="dialog">
+            <button type="submit" class="sheet-close-x" aria-label="Close shop">✕</button>
+          </form>
+        </div>
+
+        <div class="sheet-tabs" role="tablist" aria-label="Shop sections">
+          <button type="button" role="tab" class="shop-tab-btn" data-shop-tab="offers" aria-selected="true">
+            Special Offers
+          </button>
+          <button type="button" role="tab" class="shop-tab-btn" data-shop-tab="boosts" aria-selected="false">
+            Boosts
+          </button>
+          <button type="button" role="tab" class="shop-tab-btn" data-shop-tab="currency" aria-selected="false">
+            Coins &amp; Keys
+          </button>
+        </div>
+
+        <h1 id="shop-title" class="visually-hidden">Shop</h1>
+        <div id="shop-body" class="shop-scroll-body"></div>
+      </dialog>
+
+      <!-- Missions Modal -->
+      <dialog id="missions-dialog" class="arcade-sheet-dialog compact-sheet" closedby="any" aria-labelledby="missions-title">
+        <div class="sheet-banner">
+          <h1 id="missions-title">Missions — Multiplier x<span id="missions-mult-val">1</span></h1>
+          <form method="dialog">
+            <button type="submit" class="sheet-close-x" aria-label="Close missions">✕</button>
+          </form>
+        </div>
+        <div id="missions-list" class="missions-list"></div>
+      </dialog>
+
+      <!-- Events Modal -->
+      <dialog id="events-dialog" class="arcade-sheet-dialog compact-sheet" closedby="any" aria-labelledby="events-title">
+        <div class="sheet-banner">
+          <h1 id="events-title">World Tour, Season &amp; Events</h1>
+          <form method="dialog">
+            <button type="submit" class="sheet-close-x" aria-label="Close events">✕</button>
+          </form>
+        </div>
+        <div class="sheet-tabs" role="tablist" aria-label="Event categories">
+          <button type="button" role="tab" class="event-tab-btn" data-event-tab="daily" aria-selected="true">
+            Daily &amp; Goals
+          </button>
+          <button type="button" role="tab" class="event-tab-btn" data-event-tab="season" aria-selected="false">
+            Season Pass
+          </button>
+          <button type="button" role="tab" class="event-tab-btn" data-event-tab="modes" aria-selected="false">
+            Cities &amp; Modes
+          </button>
+        </div>
+        <div id="events-list" class="missions-list"></div>
+      </dialog>
+
+      <!-- Settings Modal -->
+      <dialog id="settings-dialog" class="game-dialog compact-dialog" closedby="any" aria-labelledby="settings-title">
+        <div class="dialog-header">
+          <h1 id="settings-title">Settings</h1>
+          <form method="dialog">
+            <button type="submit" class="btn-close-dialog" aria-label="Close settings">✕</button>
+          </form>
+        </div>
+        <div class="dialog-actions">
+          <button id="btn-settings-mute" type="button" class="btn-secondary">Sound Effects: ON</button>
+          <button id="btn-settings-ghost" type="button" class="btn-secondary">Ghost PB Runner: OFF</button>
+          <button id="btn-settings-reduced-fx" type="button" class="btn-secondary">Shake &amp; Flash: FULL</button>
+          <button id="btn-settings-handedness" type="button" class="btn-secondary">HUD Layout: Right-Handed</button>
+          <button id="btn-open-backup" type="button" class="btn-secondary">💾 Save Backup (Export / Import)</button>
+          <p class="controls-hint">
+            <strong>Controls:</strong> Move <kbd>←</kbd><kbd>→</kbd>/<kbd>A</kbd><kbd>D</kbd> ·
+            Jump <kbd>↑</kbd>/<kbd>W</kbd>/<kbd>Space</kbd> · Roll/Slam <kbd>↓</kbd>/<kbd>S</kbd> ·
+            Hoverboard <kbd>Shift</kbd>/<kbd>E</kbd> or Double-Tap ·
+            Focus <kbd>F</kbd> · Camera <kbd>C</kbd>
+          </p>
+          <button id="btn-reset-save" type="button" class="btn-ghost">Reset Save Data</button>
+        </div>
+      </dialog>
+
+      <!-- Save Portability Backup Modal -->
+      <dialog id="backup-dialog" class="game-dialog compact-dialog" closedby="any" aria-labelledby="backup-title">
+        <div class="dialog-header">
+          <h1 id="backup-title">Save Backup Code</h1>
+          <form method="dialog">
+            <button type="submit" class="btn-close-dialog" aria-label="Close backup modal">✕</button>
+          </form>
+        </div>
+        <p class="dialog-sub">Copy this code to move your save between Mac &amp; phone, or paste a code below.</p>
+        <label for="backup-json-box" class="visually-hidden">Save JSON code</label>
+        <textarea id="backup-json-box" class="backup-textarea" rows="5" spellcheck="false"></textarea>
+        <div id="backup-status-msg" class="dialog-sub" style="margin:0.45rem 0;"></div>
+        <div class="go-secondary-row">
+          <button id="btn-backup-copy" type="button" class="btn-secondary">📋 Copy Code</button>
+          <button id="btn-backup-download" type="button" class="btn-secondary">⬇ .JSON File</button>
+        </div>
+        <button id="btn-backup-import" type="button" class="btn-primary" style="margin-top:0.55rem;inline-size:100%;">
+          ⬆ Restore / Import Save
+        </button>
+      </dialog>
+
+      <!-- Reward Reveal Modal -->
+      <dialog id="reward-dialog" class="game-dialog compact-dialog" closedby="any" aria-labelledby="reward-title">
+        <div class="reward-burst-icon" id="reward-icon" aria-hidden="true">🎁</div>
+        <h1 id="reward-title">Reward Claimed!</h1>
+        <p id="reward-desc" class="dialog-sub"></p>
+        <form method="dialog">
+          <button type="submit" class="btn-primary" autofocus>Awesome!</button>
+        </form>
+      </dialog>
+
+      <!-- Pause Modal -->
+      <dialog id="pause-dialog" class="game-dialog compact-dialog" aria-labelledby="pause-title">
+        <h1 id="pause-title">Game Paused</h1>
+        <p class="dialog-sub">Catch your breath before hitting the tracks again.</p>
+        <div class="dialog-actions">
+          <button id="btn-resume" type="button" class="btn-primary" autofocus>Resume Run</button>
+          <button id="btn-pause-photo" type="button" class="btn-secondary">📸 Photo Mode</button>
+          <button id="btn-pause-restart" type="button" class="btn-secondary">Restart Run</button>
+          <button id="btn-pause-menu" type="button" class="btn-ghost">Home Menu</button>
+        </div>
+      </dialog>
+
+      <!-- Game Over Modal -->
+      <dialog id="gameover-dialog" class="game-dialog compact-dialog" closedby="none" aria-labelledby="gameover-title">
+        <div id="new-best-badge" class="new-best-badge" hidden>NEW BEST SCORE!</div>
+        <h1 id="gameover-title">Run Finished!</h1>
+
+        <div id="go-highlight-wrap" class="go-highlight-wrap" hidden>
+          <img id="go-highlight-img" class="go-highlight-img" alt="Run highlight snapshot" />
+          <span id="go-highlight-caption" class="go-highlight-caption"></span>
+        </div>
+
+        <div class="gameover-stats">
+          <div class="go-stat">
+            <span class="tile-label">Score</span>
+            <strong id="go-score" class="tile-value">0</strong>
+          </div>
+          <div class="go-stat">
+            <span class="tile-label">Coins</span>
+            <strong id="go-coins" class="tile-value coin-text">0</strong>
+          </div>
+          <div class="go-stat">
+            <span class="tile-label">Distance</span>
+            <strong id="go-distance" class="tile-value">0m</strong>
+          </div>
+        </div>
+
+        <div class="dialog-actions">
+          <button id="btn-play-again" type="button" class="btn-primary btn-play-again-hero" autofocus>
+            ▶ Play Again
+          </button>
+
+          <div id="revive-panel" class="revive-panel">
+            <div class="revive-ring-wrap" aria-hidden="true">
+              <svg class="revive-ring-svg" viewBox="0 0 44 44">
+                <circle class="revive-ring-track" cx="22" cy="22" r="18" />
+                <circle id="revive-ring-progress" class="revive-ring-fill" cx="22" cy="22" r="18" />
+              </svg>
+              <span id="revive-countdown-num" class="revive-ring-num">5</span>
+            </div>
+            <div class="revive-btn-pair">
+              <button id="btn-revive-key" type="button" class="btn-revive">
+                Save Me (<span id="revive-key-cost">1</span> 🔑)
+              </button>
+              <button id="btn-revive-coin" type="button" class="btn-secondary">
+                Revive (<span id="revive-coin-cost">200</span> 🪙)
+              </button>
+            </div>
+          </div>
+
+          <div class="go-secondary-row">
+            <button id="btn-share-card" type="button" class="btn-secondary">
+              📸 Share Run Card
+            </button>
+            <button id="btn-go-menu" type="button" class="btn-ghost">
+              🏠 Home &amp; Garage
+            </button>
+          </div>
+        </div>
+      </dialog>
+
+      <!-- End-of-Run Summary / Share Card Modal -->
+      <dialog id="share-dialog" class="game-dialog compact-dialog" closedby="any" aria-labelledby="share-title">
+        <div class="dialog-header">
+          <h1 id="share-title">Run Summary Card</h1>
+          <form method="dialog">
+            <button type="submit" class="btn-close-dialog" aria-label="Close summary card">✕</button>
+          </form>
+        </div>
+        <canvas id="share-card-canvas" class="share-card-preview" width="720" height="440"></canvas>
+        <div class="go-secondary-row" style="margin-top:0.85rem;">
+          <button id="btn-download-card" type="button" class="btn-primary">⬇ Save Image</button>
+          <button id="btn-native-share" type="button" class="btn-secondary">📤 Share</button>
+        </div>
+      </dialog>
+    </main>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

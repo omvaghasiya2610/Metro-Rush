@@ -1,0 +1,17 @@
+{
+  "name": "Metro Rush",
+  "short_name": "Metro Rush",
+  "description": "3D endless subway runner game built with Three.js",
+  "start_url": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#10172b",
+  "theme_color": "#152b4f",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}
