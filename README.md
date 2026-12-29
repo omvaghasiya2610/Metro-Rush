@@ -2,7 +2,7 @@
 
 **Offline-First Full-Stack 3D Endless Runner built with Three.js, Vite, Vanilla ES Modules, Web Audio Synthesis & Node.js + SQLite.**
 
-[![Live Demo](https://img.shields.io/badge/Live_Demo-metrorush--murex.vercel.app-00f5d4?style=for-the-badge)](https://metrorush-murex.vercel.app)
+[![Live Demo](https://img.shields.io/badge/Live_Demo-metro--rush--runner--nu.vercel.app-00f5d4?style=for-the-badge)](https://metro-rush-runner-nu.vercel.app/)
 [![Tests](https://img.shields.io/badge/Tests-29%2F29_Passing-22c55e?style=for-the-badge)](tests/)
 [![Three.js](https://img.shields.io/badge/Three.js-0.174.0-black?style=for-the-badge&logo=three.js)](package.json)
 [![Node.js](https://img.shields.io/badge/Node.js-24%2B_ES_Modules-339933?style=for-the-badge&logo=node.js)](server/index.js)
@@ -17,7 +17,7 @@
 
 ## 2. Live Demo
 
-- **Hosted Frontend:** **[https://metrorush-murex.vercel.app](https://metrorush-murex.vercel.app)**
+- **Hosted Frontend:** **[https://metro-rush-runner-nu.vercel.app/](https://metro-rush-runner-nu.vercel.app/)**
 - **Source Repository:** **[https://github.com/omvaghasiya2610/Metro-Rush](https://github.com/omvaghasiya2610/Metro-Rush)**
 
 > **Note on Hosting Modes:** The Vercel deployment hosts the complete client game, `localStorage` progression, Ghost Runner, 3D Character/Hoverboard showcase, dynamic cities, Web Audio engine, and Vercel Web Analytics / Speed Insights. Full multi-user SQLite cloud saves & leaderboards run via the included local/self-hosted Node.js backend (`npm run server`, proxied through `/api` in [vite.config.js](vite.config.js)).
