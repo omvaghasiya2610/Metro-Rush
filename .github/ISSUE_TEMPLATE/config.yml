@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: API Documentation
+    url: https://github.com/omvaghasiya2610/Metro-Rush/blob/main/API_DOCUMENTATION.md
+    about: Inspect REST endpoints, auth session rules, and offline sync contracts before opening backend issues.
+  - name: Architecture Overview
+    url: https://github.com/omvaghasiya2610/Metro-Rush/blob/main/ARCHITECTURE.md
+    about: Review module boundaries and data flow before proposing structural changes.
