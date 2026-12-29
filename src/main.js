@@ -5,14 +5,24 @@ import { AudioManager } from './audio.js';
 import { Game } from './game.js';
 import { UIManager } from './ui.js';
 
-inject({
-  mode: import.meta.env.PROD ? 'production' : 'development',
-  debug: false,
-});
-injectSpeedInsights({
-  framework: 'vite',
-  debug: false,
-});
+const host = typeof window !== 'undefined' ? window.location?.hostname || '' : '';
+const isLocalOrigin =
+  !host ||
+  host === 'localhost' ||
+  host === '127.0.0.1' ||
+  host === '::1' ||
+  /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host);
+
+if (!isLocalOrigin) {
+  inject({
+    mode: import.meta.env.PROD ? 'production' : 'development',
+    debug: false,
+  });
+  injectSpeedInsights({
+    framework: 'vite',
+    debug: false,
+  });
+}
 
 const canvas = document.getElementById('game-canvas');
 const audio = new AudioManager();
@@ -89,7 +99,10 @@ ui = new UIManager(audio, {
   onClearGhost: () => game.clearGhostData(),
   onGhostSettingChanged: (enabled) => game.setGhostEnabled(enabled),
   onCityChanged: (cityCfg) => game.setCityTheme(cityCfg),
+  onWeatherChanged: (weatherMode) => game.setWeatherMode(weatherMode),
+  onTimeChanged: (timeMode) => game.setTimeMode(timeMode),
   onReducedFxChanged: (enabled) => game.setReducedScreenFx(enabled),
+  onQualityChanged: (preset) => game.setQualityPreset?.(preset),
   onEnterPhotoMode: () => game.enterPhotoMode(),
   onExitPhotoMode: () => game.exitPhotoMode(),
   onRotatePhoto: (deltaYaw) => game.rotatePhotoCamera(deltaYaw),
@@ -122,6 +135,9 @@ game = new Game(canvas, audio, {
     ui.updateHud(snapshot);
   },
   onCloseCall: (info) => {
+    if (Number(info?.combo) >= 1) {
+      ui.recordNearMiss?.(info.combo);
+    }
     ui.showCloseCallPopup(info);
   },
   onGameOver: (stats) => {
@@ -139,6 +155,7 @@ game = new Game(canvas, audio, {
   },
   onRunEvent: (eventId, amount) => {
     ui.recordRunEvent(eventId, amount);
+    ui.handleProgressionRunEvent?.(eventId, amount);
   },
   onWordLetterCollected: (char, letterIndex) => ui.recordWordLetter(char, letterIndex),
   onUnlockSticker: (stickerId) => ui.unlockSticker(stickerId),
@@ -148,7 +165,10 @@ game = new Game(canvas, audio, {
 
 game.setGhostEnabled(ui.save.ghostEnabled);
 game.setReducedScreenFx(ui.save.reducedScreenFx);
+game.setQualityPreset?.(ui.save.graphicsQuality);
 game.setCityTheme(ui.getActiveCity());
+game.setWeatherMode?.(ui.save.weatherMode);
+game.setTimeMode?.(ui.save.timeMode);
 game.setWordHuntState(ui.save.daily?.wordHunt);
 game.applyEquipment(
   ui.getEquippedCharacter(),
@@ -159,19 +179,48 @@ game.applyEquipment(
 );
 game.startRenderLoop();
 
+const appEvents = new AbortController();
+const listenerOpt = { signal: appEvents.signal };
+
 // Ensure mobile Safari / Chrome unlock Web Audio on first touch
-document.addEventListener('touchstart', () => audio.unlock(), { once: true, passive: true });
+document.addEventListener('touchstart', () => audio.unlock(), { once: true, passive: true, signal: appEvents.signal });
+
+// Auto-pause active runs cleanly when switching browser tabs / locking mobile screen
+document.addEventListener(
+  'visibilitychange',
+  () => {
+    if (document.hidden && game.state === 'PLAYING' && !ui.isAnyDialogOpen()) {
+      game.pause();
+      ui.showPauseDialog();
+    }
+  },
+  listenerOpt
+);
 
 // Also allow clicking directly on the open 3D canvas while in MENU lobby ("Tap to Play")!
-canvas.addEventListener('click', () => {
-  if (game.state === 'MENU' && !ui.isAnyDialogOpen()) {
-    document.getElementById('btn-tap-play')?.click();
-  }
-});
+canvas.addEventListener(
+  'click',
+  () => {
+    if (game.state === 'MENU' && !ui.isAnyDialogOpen()) {
+      document.getElementById('btn-tap-play')?.click();
+    }
+  },
+  listenerOpt
+);
 
 // --- Keyboard Controls ---
-window.addEventListener('keydown', (e) => {
+window.addEventListener(
+  'keydown',
+  (e) => {
   if (e.repeat) return;
+
+  if ((e.code === 'Slash' && e.shiftKey) || e.code === 'F1') {
+    if (!ui.isAnyDialogOpen() && game.state !== 'PLAYING') {
+      e.preventDefault();
+      ui.openControlsGuide?.();
+      return;
+    }
+  }
 
   if (e.code === 'Escape' && game.state === 'SHOWCASE' && !ui.isAnyDialogOpen()) {
     e.preventDefault();
@@ -233,78 +282,141 @@ window.addEventListener('keydown', (e) => {
       game.cycleCameraMode();
       break;
   }
-});
+}, listenerOpt);
 
 // --- Responsive Touch & Pointer Swipe + Double-Tap Controls ---
 let pointerActive = false;
+let activePointerId = null;
 let startX = 0;
 let startY = 0;
 let gestureHandled = false;
 let lastTapTime = 0;
-const SWIPE_THRESHOLD = 24;
 
 let photoDragActive = false;
 
-canvas.addEventListener('pointerdown', (e) => {
-  audio.unlock();
-  if (game.state === 'PHOTO') {
-    photoDragActive = true;
-    startX = e.clientX;
-    return;
-  }
-  if (game.state !== 'PLAYING') return;
-  pointerActive = true;
-  startX = e.clientX;
-  startY = e.clientY;
-  gestureHandled = false;
-});
-
-canvas.addEventListener('pointermove', (e) => {
-  if (photoDragActive && game.state === 'PHOTO') {
-    const dx = e.clientX - startX;
-    startX = e.clientX;
-    game.rotatePhotoCamera(dx * 0.012);
-    return;
-  }
-  if (!pointerActive || gestureHandled || game.state !== 'PLAYING') return;
-  const dx = e.clientX - startX;
-  const dy = e.clientY - startY;
-  if (Math.hypot(dx, dy) < SWIPE_THRESHOLD) return;
-
-  gestureHandled = true;
-  if (Math.abs(dx) > Math.abs(dy)) {
-    if (dx < 0) game.moveLeft();
-    else game.moveRight();
-  } else {
-    if (dy < 0) game.jump();
-    else game.rollOrSlam();
-  }
-});
-
-canvas.addEventListener('pointerup', () => {
-  photoDragActive = false;
-  if (!pointerActive) return;
-  pointerActive = false;
-  if (!gestureHandled && game.state === 'PLAYING') {
-    const now = performance.now();
-    if (now - lastTapTime <= 280) {
-      lastTapTime = 0;
-      game.activateHoverboard();
-    } else {
-      lastTapTime = now;
+canvas.addEventListener(
+  'pointerdown',
+  (e) => {
+    audio.unlock();
+    if (game.state === 'PHOTO') {
+      photoDragActive = true;
+      activePointerId = e.pointerId;
+      startX = e.clientX;
+      return;
     }
-  }
-});
+    if (game.state !== 'PLAYING') return;
+    if (pointerActive && activePointerId !== null && activePointerId !== e.pointerId) return;
+    pointerActive = true;
+    activePointerId = e.pointerId;
+    startX = e.clientX;
+    startY = e.clientY;
+    gestureHandled = false;
+  },
+  listenerOpt
+);
 
-canvas.addEventListener('pointercancel', () => {
-  photoDragActive = false;
-  pointerActive = false;
-  gestureHandled = false;
-});
+canvas.addEventListener(
+  'pointermove',
+  (e) => {
+    if (game.state === 'MENU') {
+      const nx = (e.clientX / Math.max(1, window.innerWidth)) * 2 - 1;
+      const ny = (e.clientY / Math.max(1, window.innerHeight)) * 2 - 1;
+      game.setLobbyPointer?.(nx, ny);
+      return;
+    }
+    if (photoDragActive && game.state === 'PHOTO') {
+      if (activePointerId !== null && e.pointerId !== activePointerId) return;
+      const dx = e.clientX - startX;
+      startX = e.clientX;
+      game.rotatePhotoCamera(dx * 0.012);
+      return;
+    }
+    if (!pointerActive || gestureHandled || game.state !== 'PLAYING') return;
+    if (activePointerId !== null && e.pointerId !== activePointerId) return;
+    const dx = e.clientX - startX;
+    const dy = e.clientY - startY;
+    if (Math.hypot(dx, dy) < ui.getSwipeThreshold()) return;
 
-document.addEventListener('visibilitychange', () => {
-  if (document.hidden && game.state === 'PLAYING') {
+    gestureHandled = true;
+    if (Math.abs(dx) > Math.abs(dy)) {
+      if (dx < 0) game.moveLeft();
+      else game.moveRight();
+    } else {
+      if (dy < 0) game.jump();
+      else game.rollOrSlam();
+    }
+  },
+  listenerOpt
+);
+
+canvas.addEventListener(
+  'pointerup',
+  (e) => {
+    if (activePointerId !== null && e.pointerId !== activePointerId) return;
+    activePointerId = null;
+    photoDragActive = false;
+    if (!pointerActive) return;
+    pointerActive = false;
+    if (!gestureHandled && game.state === 'PLAYING') {
+      const now = performance.now();
+      if (now - lastTapTime <= 280) {
+        lastTapTime = 0;
+        game.activateHoverboard();
+      } else {
+        lastTapTime = now;
+      }
+    }
+  },
+  listenerOpt
+);
+
+canvas.addEventListener(
+  'pointercancel',
+  (e) => {
+    if (activePointerId !== null && e.pointerId !== activePointerId) return;
+    activePointerId = null;
+    photoDragActive = false;
+    pointerActive = false;
+    gestureHandled = false;
+  },
+  listenerOpt
+);
+
+window.addEventListener(
+  'pagehide',
+  () => {
+    appEvents.abort();
+    ui.dispose?.();
+    game.dispose?.();
+  },
+  { once: true }
+);
+
+const pauseIfPlaying = () => {
+  if (game.state === 'PLAYING') {
     game.pause();
     ui.showPauseDialog();
   }
-});
+};
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    pauseIfPlaying();
+    audio.setSceneState?.('HIDDEN');
+  } else {
+    audio.setSceneState?.(game.state);
+  }
+}, listenerOpt);
+
+window.addEventListener('blur', pauseIfPlaying, listenerOpt);
+
+let lastOrientationLandscape = window.innerWidth > window.innerHeight;
+window.addEventListener('orientationchange', () => {
+  const nextLandscape = window.innerWidth > window.innerHeight;
+  if (nextLandscape !== lastOrientationLandscape) {
+    lastOrientationLandscape = nextLandscape;
+    pauseIfPlaying();
+  }
+}, listenerOpt);
+
+document.documentElement.dataset.metroReady = 'true';

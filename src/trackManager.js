@@ -4,8 +4,10 @@ import {
   createRivalBannerTexture,
   createWordLetterTexture,
   createWorldTextures,
+  disposeWorldTextures,
 } from './textures.js';
 import { JETPACK_CRUISE_Y, LANE_WIDTH } from './player.js';
+import { computeDynamicDifficulty, validateChunkLayout } from './gameplay/trackRules.js';
 
 export const CHUNK_LENGTH = 36;
 export const NUM_CHUNKS = 5;
@@ -71,12 +73,15 @@ export class TrackManager {
   /**
    * @param {THREE.Scene} scene
    */
-  constructor(scene) {
+  constructor(scene, options = {}) {
     this.scene = scene;
     this.root = new THREE.Group();
     this.scene.add(this.root);
 
-    this.textures = createWorldTextures();
+    this.textures = createWorldTextures({
+      scale: options.textureScale ?? 1,
+      anisotropy: options.maxAnisotropy ?? 4,
+    });
     this.materials = this._createMaterials();
 
     /** @type {Array<{ group: THREE.Group, z: number }>} */
@@ -131,8 +136,12 @@ export class TrackManager {
     /** @type {Array<{ group: THREE.Group, side: number, z: number, speed: number }>} */
     this.parallaxMonorails = [];
     this.buildingMats = [];
+    this.landmarkMeshes = [];
+    /** @type {THREE.Mesh | null} */
+    this.skylineBackdrop = null;
 
     this.runMode = 'classic';
+    this.difficulty = computeDynamicDifficulty({ distance: 0, runTime: 0, runMode: 'classic' });
     this.chunksSpawned = 0;
     this.safeLane = 0;
     this.movingCooldownByLane = { '-1': 0, '0': 0, '1': 0 };
@@ -140,6 +149,9 @@ export class TrackManager {
     this.powerUpSpawnCooldown = 1;
     this.wordSpawnCooldown = 1;
     this.vaultSpawnCooldown = 6;
+    this.secretRouteRemaining = 0;
+    this.secretRouteCollectCooldown = 0;
+    this.secretRouteArches = [];
     this.bestDistanceMark = 0;
     this.bestBannerSpawned = false;
     this.nextRivalMark = 450;
@@ -156,21 +168,58 @@ export class TrackManager {
 
   setRunMode(modeId = 'classic') {
     this.runMode = modeId || 'classic';
+    this.difficulty = computeDynamicDifficulty({ distance: 0, runTime: 0, runMode: this.runMode });
+  }
+
+  setDifficulty(diffState) {
+    if (diffState) this.difficulty = diffState;
   }
 
   setBestMarkerDistance(bestDist) {
     this.bestDistanceMark = Math.max(0, Number(bestDist) || 0);
   }
 
-  setCityTheme(cityCfg) {
+  setCityTheme(cityCfg, assetBundle = null) {
     if (!cityCfg) return;
     this.materials.rail.emissive.setHex(cityCfg.railEmissive ?? 0x0ea5e9);
     this.materials.railHighlight.color.setHex(cityCfg.railHighlight ?? 0xf1f5f9);
     this.materials.tunnelArchGlow.color.setHex(cityCfg.archGlow ?? 0xe0f2fe);
+    this.materials.destSignExpress?.color?.setHex?.(cityCfg.archGlow ?? 0xfbbf24);
+    this.monorailStripeMat?.color?.setHex?.(cityCfg.railEmissive ?? 0x38bdf8);
+
+    const palette = cityCfg.buildingPalette;
     const tint = new THREE.Color(cityCfg.cityTint ?? 0xffffff);
-    for (const mat of this.buildingMats) {
+    for (let i = 0; i < this.buildingMats.length; i++) {
+      const mat = this.buildingMats[i];
+      if (Array.isArray(palette) && palette.length > 0) {
+        mat.userData.baseColor.setHex(palette[i % palette.length]);
+      }
       mat.color.copy(mat.userData.baseColor).multiply(tint);
     }
+
+    const style = assetBundle?.landmarkStyle || cityCfg.landmarkStyle || 'spires';
+    for (const lm of this.landmarkMeshes) {
+      lm.dome.visible = style === 'domes';
+      lm.spire.visible = style === 'spires' || style === 'needle';
+      lm.crown.visible = style === 'clocktower' || style === 'artdeco';
+      lm.mat.color.setHex(cityCfg.archGlow ?? 0x38bdf8);
+    }
+
+    if (this.skylineBackdrop && assetBundle?.skylineTexture) {
+      this.skylineBackdrop.material.map = assetBundle.skylineTexture;
+      this.skylineBackdrop.material.needsUpdate = true;
+      this.skylineBackdrop.visible = true;
+    }
+  }
+
+  setSurfaceWetness(wetness = 0) {
+    const w = THREE.MathUtils.clamp(wetness, 0, 1);
+    this.materials.trackBed.roughness = THREE.MathUtils.lerp(0.92, 0.22, w);
+    this.materials.trackBed.envMapIntensity = THREE.MathUtils.lerp(0.35, 1.85, w);
+    this.materials.platform.roughness = THREE.MathUtils.lerp(0.85, 0.26, w);
+    this.materials.platform.envMapIntensity = THREE.MathUtils.lerp(0.4, 1.65, w);
+    this.materials.rail.roughness = THREE.MathUtils.lerp(0.22, 0.05, w);
+    this.materials.railHighlight.opacity = THREE.MathUtils.lerp(0.45, 0.85, w);
   }
 
   setWordHuntState(wordHunt) {
@@ -531,6 +580,31 @@ export class TrackManager {
           bldg.frustumCulled = false;
           group.add(bldg);
 
+          // Pooled reusable rooftop landmarks toggled by city configuration
+          if (b === 1) {
+            const lmMat = applyHorizonCurve(
+              new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.72 })
+            );
+            const roofY = bh - 0.5;
+            const roofX = side * (11.5 + bw * 0.5);
+            const dome = new THREE.Mesh(
+              new THREE.SphereGeometry(bw * 0.42, 10, 8, 0, Math.PI * 2, 0, Math.PI / 2),
+              mat
+            );
+            dome.position.set(roofX, roofY, bz);
+            const spire = new THREE.Mesh(new THREE.ConeGeometry(bw * 0.24, 5.2, 6), lmMat);
+            spire.position.set(roofX, roofY + 2.6, bz);
+            spire.visible = false;
+            const crown = new THREE.Mesh(new THREE.CylinderGeometry(bw * 0.2, bw * 0.42, 3.2, 4), lmMat);
+            crown.position.set(roofX, roofY + 1.6, bz);
+            crown.visible = false;
+            dome.frustumCulled = false;
+            spire.frustumCulled = false;
+            crown.frustumCulled = false;
+            group.add(dome, spire, crown);
+            this.landmarkMeshes.push({ dome, spire, crown, mat: lmMat });
+          }
+
           // Deeper parallax skyline layer behind main buildings
           const fbw = 6.2 + ((i + b * 2) % 3) * 1.8;
           const fbh = 22 + ((i * 5 + b * 7 + (side > 0 ? 3 : 0)) % 20);
@@ -550,13 +624,28 @@ export class TrackManager {
       this.root.add(group);
       this.chunks.push({ group, z });
     }
+
+    // Distant curved horizon skyline backdrop swapped lazily per city
+    this.skylineBackdrop = new THREE.Mesh(
+      new THREE.PlaneGeometry(170, 52),
+      new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.9,
+        depthWrite: false,
+      })
+    );
+    this.skylineBackdrop.position.set(0, 19, -138);
+    this.skylineBackdrop.visible = false;
+    this.skylineBackdrop.frustumCulled = false;
+    this.root.add(this.skylineBackdrop);
   }
 
   _initParallaxMonorails() {
     const hullMat = applyHorizonCurve(
       new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.4, metalness: 0.25 })
     );
-    const stripeMat = applyHorizonCurve(new THREE.MeshBasicMaterial({ color: 0x38bdf8 }));
+    this.monorailStripeMat = applyHorizonCurve(new THREE.MeshBasicMaterial({ color: 0x38bdf8 }));
     const windowMat = applyHorizonCurve(new THREE.MeshBasicMaterial({ color: 0xfef08a }));
 
     for (const cfg of [
@@ -566,7 +655,7 @@ export class TrackManager {
       const mGroup = new THREE.Group();
       const body = new THREE.Mesh(new THREE.BoxGeometry(1.45, 1.55, 16.5), hullMat);
       body.frustumCulled = false;
-      const stripe = new THREE.Mesh(new THREE.BoxGeometry(1.49, 0.22, 16.52), stripeMat);
+      const stripe = new THREE.Mesh(new THREE.BoxGeometry(1.49, 0.22, 16.52), this.monorailStripeMat);
       stripe.position.y = -0.32;
       stripe.frustumCulled = false;
       const winStrip = new THREE.Mesh(new THREE.BoxGeometry(1.48, 0.44, 14.8), windowMat);
@@ -1005,6 +1094,42 @@ export class TrackManager {
       this.root.add(group);
       this.vaultPool.push({ group, swirl, inUse: false });
     }
+
+    // Pre-allocated Cyber Sky-Vault Secret Route Viaduct (object-pooled tunnel arches & rails)
+    this.secretRouteGroup = new THREE.Group();
+    this.secretRouteGroup.visible = false;
+    const railNeonMat = applyHorizonCurve(new THREE.MeshBasicMaterial({ color: 0x00f5d4 }));
+    const deckNeonMat = applyHorizonCurve(
+      new THREE.MeshStandardMaterial({
+        color: 0x0b1736,
+        emissive: 0x0284c7,
+        emissiveIntensity: 0.55,
+        transparent: true,
+        opacity: 0.72,
+      })
+    );
+    const archGeo = new THREE.TorusGeometry(4.4, 0.08, 6, 20, Math.PI);
+    const railGeo = new THREE.BoxGeometry(0.1, 0.08, 12);
+    const deckGeo = new THREE.PlaneGeometry(7.2, 12).rotateX(-Math.PI / 2);
+
+    for (let i = 0; i < 6; i++) {
+      const seg = new THREE.Group();
+      const baseY = JETPACK_CRUISE_Y - 0.18;
+      const deck = new THREE.Mesh(deckGeo, deckNeonMat);
+      deck.position.y = baseY;
+      const railL = new THREE.Mesh(railGeo, railNeonMat);
+      railL.position.set(-3.4, baseY + 0.05, 0);
+      const railR = new THREE.Mesh(railGeo, railNeonMat);
+      railR.position.set(3.4, baseY + 0.05, 0);
+      const arch = new THREE.Mesh(archGeo, railNeonMat);
+      arch.position.set(0, baseY + 0.1, -6);
+      seg.add(deck, railL, railR, arch);
+      seg.position.z = -i * 12;
+      seg.frustumCulled = false;
+      this.secretRouteGroup.add(seg);
+      this.secretRouteArches.push(seg);
+    }
+    this.root.add(this.secretRouteGroup);
   }
 
   _initRivalPool() {
@@ -1501,6 +1626,12 @@ export class TrackManager {
     if (!slot) return;
     const key = `${title}|${sub}`;
     if (!this.rivalTextureCache.has(key)) {
+      if (this.rivalTextureCache.size >= 24) {
+        const oldestKey = this.rivalTextureCache.keys().next().value;
+        const oldTex = this.rivalTextureCache.get(oldestKey);
+        oldTex?.dispose?.();
+        this.rivalTextureCache.delete(oldestKey);
+      }
       this.rivalTextureCache.set(key, createRivalBannerTexture(title, sub));
     }
     slot.faceMat.map = this.rivalTextureCache.get(key);
@@ -1522,11 +1653,16 @@ export class TrackManager {
     this._releaseAllWordLetters();
     this._releaseAllVaults();
     this._releaseAllRivals();
+    if (this.rivalTextureCache.size > 24) {
+      for (const tex of this.rivalTextureCache.values()) tex?.dispose?.();
+      this.rivalTextureCache.clear();
+    }
     for (const c of this.coins) {
       c.active = false;
       c.magnetized = false;
     }
 
+    this.difficulty = computeDynamicDifficulty({ distance: 0, runTime: 0, runMode: this.runMode });
     this.chunksSpawned = 0;
     this.safeLane = 0;
     this.movingCooldownByLane = { '-1': 0, '0': 0, '1': 0 };
@@ -1534,6 +1670,9 @@ export class TrackManager {
     this.powerUpSpawnCooldown = 1;
     this.wordSpawnCooldown = 1;
     this.vaultSpawnCooldown = this.runMode === 'coin_rush' ? 3 : 6;
+    this.secretRouteRemaining = 0;
+    this.secretRouteCollectCooldown = 0;
+    if (this.secretRouteGroup) this.secretRouteGroup.visible = false;
     this.bestBannerSpawned = false;
     this.nextRivalMark = 450;
 
@@ -1551,6 +1690,22 @@ export class TrackManager {
       this.chunksSpawned++;
     }
     this._syncCoinMatrices(0);
+  }
+
+  dispose() {
+    disposeWorldTextures(this.textures);
+    if (this.rivalTextureCache) {
+      for (const tex of this.rivalTextureCache.values()) tex?.dispose?.();
+      this.rivalTextureCache.clear();
+    }
+    this.root?.traverse?.((obj) => {
+      obj.geometry?.dispose?.();
+      if (Array.isArray(obj.material)) {
+        obj.material.forEach((m) => m?.dispose?.());
+      } else {
+        obj.material?.dispose?.();
+      }
+    });
   }
 
   _releaseAllObstacles() {
@@ -1639,6 +1794,40 @@ export class TrackManager {
   }
 
   /**
+   * Activates the pooled Secret Route skyway environment and spawns multi-lane hidden collectibles.
+   * @param {number} duration
+   */
+  activateSecretRoute(duration = 5.5) {
+    this.secretRouteRemaining = Math.max(this.secretRouteRemaining, duration);
+    this.secretRouteCollectCooldown = 1.0;
+    if (this.secretRouteGroup) {
+      this.secretRouteGroup.visible = true;
+      for (let i = 0; i < this.secretRouteArches.length; i++) {
+        this.secretRouteArches[i].position.z = -i * 12;
+      }
+    }
+    this._spawnSecretCollectibles();
+  }
+
+  _spawnSecretCollectibles() {
+    const skyY = JETPACK_CRUISE_Y + 0.65;
+    const offset = Math.floor(Math.random() * 3) - 1;
+    for (const lane of [-1, 0, 1]) {
+      const startZ = -22 - (lane + 1) * 14;
+      this._spawnCoinLine(lane, skyY, startZ, startZ - 14, 5, 0.28);
+    }
+    const specialLane = offset;
+    const bonusType = Math.random() < 0.45 ? 'key' : 'jackpot';
+    const item = this._acquirePowerUp(bonusType);
+    if (item) {
+      const pX = specialLane * LANE_WIDTH;
+      const pZ = -48;
+      item.group.position.set(pX, skyY + 0.25, pZ);
+      this.activePowerUps.push({ type: bonusType, x: pX, y: skyY + 0.25, z: pZ, poolItem: item });
+    }
+  }
+
+  /**
    * Clears obstacles near the player (used on Hoverboard explosion or Revive).
    * @param {number} maxAbsZ
    */
@@ -1670,16 +1859,17 @@ export class TrackManager {
     this.safeLane = safeLane;
     const otherLanes = [-1, 0, 1].filter((l) => l !== safeLane);
 
-    // Pick pattern index based on active Run Mode
+    // Pick pattern index progressively based on Dynamic Difficulty & active Run Mode
+    const diff = this.difficulty || computeDynamicDifficulty({ distance: 0, runMode: this.runMode });
     let pattern;
     if (isWarmUp) {
       pattern = 0;
-    } else if (this.runMode === 'rooftop') {
-      const rooftopPatterns = [1, 2, 5, 7];
-      pattern = rooftopPatterns[Math.floor(Math.random() * rooftopPatterns.length)];
     } else {
-      pattern = Math.floor(Math.random() * 9);
+      const pool = diff.allowedPatterns || [0, 1, 2];
+      pattern = pool[Math.floor(Math.random() * pool.length)];
     }
+
+    const chunkObstacles = [];
 
     // Helper to add obstacle into activeObstacles
     const placeObstacle = (type, lane, z, options = {}) => {
@@ -1706,7 +1896,7 @@ export class TrackManager {
         halfW = TRAIN_WIDTH * 0.5;
         halfD = TRAIN_LENGTH * 0.5;
         maxY = TRAIN_HEIGHT;
-        extraSpeed = options.extraSpeed ?? 13.5;
+        extraSpeed = options.extraSpeed ?? diff.movingTrainExtraSpeed ?? 13.5;
       } else if (type === 'lowBarrier') {
         halfW = 1.08;
         halfD = 0.21;
@@ -1747,11 +1937,16 @@ export class TrackManager {
         extraSpeed,
         stumbled: false,
         closeCallAwarded: false,
+        gateBonusPending: false,
         poolItem,
       };
       this.activeObstacles.push(obs);
+      chunkObstacles.push(obs);
       return obs;
     };
+
+    const trainExtraSpeed = diff.movingTrainExtraSpeed ?? 13.5;
+    const trainLaneCooldown = Math.max(1, diff.movingCooldown ?? 2);
 
     // Helper to check whether an oncoming moving train can spawn cleanly in `lane`
     // without overtaking any existing static obstacle in front of it before reaching z=0.
@@ -1807,8 +2002,8 @@ export class TrackManager {
       // Oncoming Express Train in one non-safe lane, ramp train in the other, safe open/low jump
       const movingLane = otherLanes[0];
       if (canSpawnMovingInLane(movingLane)) {
-        placeObstacle('movingTrain', movingLane, zBack - 4, { extraSpeed: 13.5 });
-        this.movingCooldownByLane[movingLane] = 2;
+        placeObstacle('movingTrain', movingLane, zBack - 4, { extraSpeed: trainExtraSpeed });
+        this.movingCooldownByLane[movingLane] = trainLaneCooldown;
       } else {
         placeObstacle('doubleBarrier', movingLane, zMid);
       }
@@ -1834,8 +2029,8 @@ export class TrackManager {
 
       const moveLane = otherLanes[1];
       if (canSpawnMovingInLane(moveLane)) {
-        placeObstacle('movingTrain', moveLane, zBack - 5, { extraSpeed: 14.5 });
-        this.movingCooldownByLane[moveLane] = 2;
+        placeObstacle('movingTrain', moveLane, zBack - 5, { extraSpeed: trainExtraSpeed + 0.8 });
+        this.movingCooldownByLane[moveLane] = trainLaneCooldown;
       } else {
         placeObstacle('lowBarrier', moveLane, zMid);
       }
@@ -1863,6 +2058,21 @@ export class TrackManager {
       placeObstacle('railGrind', otherLanes[0], zMid);
       this._spawnCoinLine(otherLanes[0], RAIL_GRIND_HEIGHT + 0.68, zMid + 4, zMid - 4, 5);
       placeObstacle('highBarrier', otherLanes[1], zBack);
+    }
+
+    // Validate chunk solvability: never leave any row completely sealed by impassable walls
+    const check = validateChunkLayout(chunkObstacles, chunkCenterZ);
+    if (!check.valid) {
+      for (let i = chunkObstacles.length - 1; i >= 0; i--) {
+        const obs = chunkObstacles[i];
+        if (obs.lane === safeLane && (obs.type === 'doubleBarrier' || obs.type === 'movingTrain')) {
+          obs.poolItem.inUse = false;
+          obs.poolItem.group.visible = false;
+          const activeIdx = this.activeObstacles.indexOf(obs);
+          if (activeIdx >= 0) this.activeObstacles.splice(activeIdx, 1);
+          chunkObstacles.splice(i, 1);
+        }
+      }
     }
 
     // Coin Rush mode adds extra coin streams across adjacent open lanes!
@@ -2019,8 +2229,28 @@ export class TrackManager {
       }
     }
 
+    // 2c. Secret Route Sky-Vault neon tunnel scrolling & hidden collectibles
+    if (this.secretRouteRemaining > 0) {
+      this.secretRouteRemaining = Math.max(0, this.secretRouteRemaining - dt);
+      if (this.secretRouteGroup) {
+        this.secretRouteGroup.visible = true;
+        for (const seg of this.secretRouteArches) {
+          seg.position.z += moveZ;
+          if (seg.position.z > 14) seg.position.z -= 72;
+        }
+      }
+      this.secretRouteCollectCooldown -= dt;
+      if (this.secretRouteCollectCooldown <= 0) {
+        this._spawnSecretCollectibles();
+        this.secretRouteCollectCooldown = 1.25;
+      }
+      if (this.secretRouteRemaining <= 0 && this.secretRouteGroup) {
+        this.secretRouteGroup.visible = false;
+      }
+    }
+
     // 3. Jetpack periodic coin stream
-    if (jetpackActive) {
+    if (jetpackActive && this.secretRouteRemaining <= 0) {
       this.jetpackCoinCooldown -= dt;
       if (this.jetpackCoinCooldown <= 0) {
         this.spawnJetpackCoins();
@@ -2278,15 +2508,18 @@ export class TrackManager {
    * Adjusts glowing rail highlights, express train headlights, and station lamps for Neon Night.
    * @param {number} nightFactor 0 (day) -> 1 (neon night)
    */
-  setNightIntensity(nightFactor) {
+  setNightIntensity(nightFactor, archGlowHex = 0xe0f2fe) {
     this.materials.rail.emissiveIntensity = 0.08 + nightFactor * 0.62;
-    this.materials.railHighlight.opacity = 0.45 + nightFactor * 0.45;
+    this.materials.railHighlight.opacity = Math.max(this.materials.railHighlight.opacity, 0.45 + nightFactor * 0.45);
     this.materials.expressBeam.opacity = 0.26 + nightFactor * 0.52;
     this.materials.lampGlow.color.setHex(nightFactor > 0.5 ? 0x67e8f9 : 0xfff3b0);
-    this.materials.tunnelArchGlow.color.setHex(nightFactor > 0.4 ? 0x38bdf8 : 0xfffbeb);
+    this.materials.tunnelArchGlow.color.setHex(nightFactor > 0.4 ? archGlowHex : 0xfffbeb);
     this.materials.tunnelArchGlow.opacity = 0.55 + nightFactor * 0.4;
     this.materials.signalGreen.color.setHex(nightFactor > 0.4 ? 0x4ade80 : 0x22c55e);
     this.materials.signalRed.color.setHex(nightFactor > 0.4 ? 0xfb7185 : 0xf43f5e);
+    if (this.skylineBackdrop) {
+      this.skylineBackdrop.material.opacity = THREE.MathUtils.lerp(0.88, 0.58, nightFactor);
+    }
   }
 
   /**
@@ -2371,6 +2604,7 @@ export class TrackManager {
 
     for (let i = this.activeVaults.length - 1; i >= 0; i--) {
       const v = this.activeVaults[i];
+      if (v.triggered) continue;
       if (
         v.x >= minX - 0.55 &&
         v.x <= maxX + 0.55 &&
@@ -2378,6 +2612,7 @@ export class TrackManager {
         v.z <= maxZ + 0.45 &&
         minY <= 2.35
       ) {
+        v.triggered = true;
         v.poolItem.inUse = false;
         v.poolItem.group.visible = false;
         this.activeVaults.splice(i, 1);

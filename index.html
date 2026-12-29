@@ -23,6 +23,10 @@
 
       <!-- Shared Top Resource Bar (Home & ME Garage) -->
       <header id="top-bar" class="top-resource-bar">
+        <button id="btn-top-level" type="button" class="res-pill level-pill" aria-label="Player level and statistics">
+          <span aria-hidden="true">⚡</span>
+          <span id="top-level" class="res-val">LV 1</span>
+        </button>
         <div class="res-pill" title="Keys">
           <span class="res-icon key-icon" aria-hidden="true">🔑</span>
           <span id="top-keys" class="res-val">5</span>
@@ -32,22 +36,23 @@
           <span id="top-coins" class="res-val">0</span>
           <button id="btn-top-add-coins" type="button" class="res-plus" aria-label="Get coins in shop">+</button>
         </div>
-        <div class="res-pill" title="Hoverboards">
+        <div class="res-pill hide-on-tiny" title="Hoverboards">
           <span class="res-icon board-icon-mini" aria-hidden="true">🛹</span>
           <span id="top-boards" class="res-val">2</span>
           <button id="btn-top-add-boards" type="button" class="res-plus" aria-label="Get hoverboards">+</button>
         </div>
-        <div class="res-pill mult-star-pill" title="Score Multiplier">
+        <div class="res-pill mult-star-pill hide-on-tiny" title="Score Multiplier">
           <span class="res-star" aria-hidden="true">★</span>
           <span id="top-mult" class="res-val">x1</span>
         </div>
-        <button id="btn-top-settings" type="button" class="gear-btn" aria-label="Settings">
+        <button id="btn-top-settings" type="button" class="gear-btn" aria-label="Settings" title="Settings">
           <span aria-hidden="true">⚙️</span>
+          <span class="gear-label" data-i18n="nav.settings">Settings</span>
         </button>
       </header>
 
       <!-- Home / Lobby Screen -->
-      <section id="home-screen" class="home-overlay" aria-labelledby="home-logo">
+      <section id="home-screen" class="home-overlay is-entering" aria-labelledby="home-logo">
         <div class="home-upper">
           <div id="home-logo-wrap" class="home-logo-wrap">
             <h1 id="home-logo" class="arcade-logo">METRO<br />RUSH</h1>
@@ -59,17 +64,23 @@
               <span class="home-score-label">High Score</span>
               <strong id="home-highscore" class="home-score-num">0</strong>
             </div>
-            <button id="btn-side-missions" type="button" class="side-tile">
+            <button id="btn-home-daily-challenge" type="button" class="side-tile daily-challenge-tile" aria-label="Daily challenge status">
+              <span class="side-emoji" aria-hidden="true">🔥</span>
+              <span class="side-title">Daily Goal</span>
+              <small id="daily-challenge-status" class="daily-sub-pill">0/500m</small>
+              <span id="badge-daily-challenge" class="notif-badge" hidden>1</span>
+            </button>
+            <button id="btn-side-missions" type="button" class="side-tile hide-on-mobile-home">
               <span class="side-emoji" aria-hidden="true">🎯</span>
               <span class="side-title">Missions</span>
               <span id="badge-side-missions" class="notif-badge" hidden>1</span>
             </button>
-            <button id="btn-side-events" type="button" class="side-tile">
+            <button id="btn-side-events" type="button" class="side-tile hide-on-mobile-home">
               <span class="side-emoji" aria-hidden="true">🏆</span>
               <span class="side-title">Events</span>
               <span id="badge-side-events" class="notif-badge" hidden>1</span>
             </button>
-            <button id="btn-fullscreen" type="button" class="side-tile" aria-label="Toggle fullscreen">
+            <button id="btn-fullscreen" type="button" class="side-tile hide-on-mobile-home" aria-label="Toggle fullscreen">
               <span class="side-emoji" aria-hidden="true">⛶</span>
               <span id="btn-fullscreen-label" class="side-title">Fullscreen</span>
             </button>
@@ -83,20 +94,24 @@
                 <small id="daily-gift-status">READY!</small>
               </span>
             </button>
-            <button id="btn-side-mystery" type="button" class="promo-pill promo-blue">
+            <button id="btn-side-mystery" type="button" class="promo-pill promo-blue hide-on-mobile-home">
               <span class="promo-icon" aria-hidden="true">📦</span>
               <span class="promo-text">
                 <strong>MYSTERY BOX</strong>
                 <small>500 🪙</small>
               </span>
             </button>
-            <button id="btn-side-board-preview" type="button" class="side-tile">
+            <button id="btn-side-board-preview" type="button" class="side-tile hide-on-mobile-home">
               <span class="side-emoji" aria-hidden="true">🛹</span>
               <span id="home-equipped-board" class="side-title">Starboard</span>
             </button>
             <button id="btn-home-tour-mode" type="button" class="side-tile">
               <span id="home-tour-icon" class="side-emoji" aria-hidden="true">🌆</span>
               <span id="home-tour-label" class="side-title">Classic</span>
+            </button>
+            <button id="btn-home-leaderboard" type="button" class="side-tile" aria-label="Global leaderboard">
+              <span class="side-emoji" aria-hidden="true">🏆</span>
+              <span class="side-title" data-i18n="nav.ranks">Ranks</span>
             </button>
           </div>
         </div>
@@ -119,29 +134,33 @@
             </button>
           </div>
 
-          <button id="btn-tap-play" type="button" class="tap-to-play-btn">
-            Tap to Play
+          <button id="btn-tap-play" type="button" class="tap-to-play-btn" data-i18n="menu.play">
+            PLAY RUN
           </button>
 
           <nav class="bottom-nav" aria-label="Main menu sections">
             <button id="nav-missions" type="button" class="nav-tile">
               <span class="nav-art nav-art-missions" aria-hidden="true">★</span>
-              <span class="nav-label">MISSIONS</span>
+              <span class="nav-label" data-i18n="nav.missions">MISSIONS</span>
               <span id="badge-nav-missions" class="notif-badge" hidden>1</span>
             </button>
             <button id="nav-me" type="button" class="nav-tile">
               <span class="nav-art nav-art-me" aria-hidden="true">🧢</span>
-              <span class="nav-label">ME</span>
+              <span class="nav-label" data-i18n="nav.garage">GARAGE</span>
             </button>
             <button id="nav-shop" type="button" class="nav-tile">
               <span class="nav-art nav-art-shop" aria-hidden="true">🛒</span>
-              <span class="nav-label">SHOP</span>
+              <span class="nav-label" data-i18n="nav.shop">SHOP</span>
               <span id="badge-nav-shop" class="notif-badge" hidden>!</span>
             </button>
             <button id="nav-events" type="button" class="nav-tile">
               <span class="nav-art nav-art-events" aria-hidden="true">⚡</span>
-              <span class="nav-label">EVENTS</span>
+              <span class="nav-label" data-i18n="nav.events">EVENTS</span>
               <span id="badge-nav-events" class="notif-badge" hidden>1</span>
+            </button>
+            <button id="nav-profile" type="button" class="nav-tile">
+              <span class="nav-art nav-art-profile" aria-hidden="true">👤</span>
+              <span class="nav-label" data-i18n="nav.profile">PROFILE</span>
             </button>
           </nav>
         </div>
@@ -154,9 +173,14 @@
 
           <div class="me-stage-controls">
             <div class="me-stage-left-col">
-              <button id="btn-me-camera" type="button" class="stage-square-btn" aria-label="Change showcase camera angle">
-                📷
-              </button>
+              <div class="me-stage-btn-row">
+                <button id="btn-me-camera" type="button" class="stage-square-btn" aria-label="Change showcase camera angle" title="Toggle zoom">
+                  📷
+                </button>
+                <button id="btn-me-rotate" type="button" class="stage-square-btn" aria-label="Rotate 3D character" title="Rotate 3D view">
+                  ↻
+                </button>
+              </div>
               <div id="me-rotate-hint" class="rotate-hint-pill">⟳ Drag 3D model to rotate</div>
             </div>
 
@@ -252,6 +276,7 @@
               >
                 📷 Chase
               </button>
+              <span id="hud-fps-pill" class="hud-fps-pill" hidden>60 FPS</span>
             </div>
 
             <div class="hud-stats">
@@ -279,6 +304,7 @@
 
           <div id="hud-word-pill" class="hud-word-pill" hidden aria-label="Daily Word Hunt progress"></div>
           <div id="hud-mode-pill" class="hud-mode-pill" hidden aria-live="polite"></div>
+          <div id="hud-ghost-pill" class="hud-ghost-pill" hidden aria-live="off">👻 +0m</div>
 
           <div id="hud-stumble-banner" class="stumble-banner" hidden role="status">
             <span class="stumble-title">STUMBLED! RECOVERING…</span>
@@ -328,7 +354,7 @@
         </div>
       </section>
 
-      <!-- Shop Modal (Screenshots 2 & 3) -->
+      <!-- Shop Modal (Screen 3: Characters, Hoverboards, Cosmetics, Offers, Boosts, Currency) -->
       <dialog id="shop-dialog" class="arcade-sheet-dialog" closedby="any" aria-labelledby="shop-title">
         <div class="sheet-top-bar">
           <div class="sheet-currencies">
@@ -341,9 +367,18 @@
           </form>
         </div>
 
-        <div class="sheet-tabs" role="tablist" aria-label="Shop sections">
+        <div class="sheet-tabs shop-tabs-strip" role="tablist" aria-label="Shop sections">
           <button type="button" role="tab" class="shop-tab-btn" data-shop-tab="offers" aria-selected="true">
-            Special Offers
+            Offers
+          </button>
+          <button type="button" role="tab" class="shop-tab-btn" data-shop-tab="characters" aria-selected="false">
+            Characters
+          </button>
+          <button type="button" role="tab" class="shop-tab-btn" data-shop-tab="boards" aria-selected="false">
+            Boards
+          </button>
+          <button type="button" role="tab" class="shop-tab-btn" data-shop-tab="cosmetics" aria-selected="false">
+            Cosmetics
           </button>
           <button type="button" role="tab" class="shop-tab-btn" data-shop-tab="boosts" aria-selected="false">
             Boosts
@@ -353,17 +388,46 @@
           </button>
         </div>
 
+        <div class="shop-controls-bar">
+          <label for="shop-filter-select" class="visually-hidden">Filter shop items</label>
+          <select id="shop-filter-select" class="me-filter-select">
+            <option value="all">All Items</option>
+            <option value="affordable">Affordable Now</option>
+            <option value="owned">Owned</option>
+            <option value="locked">Unowned</option>
+          </select>
+          <label for="shop-search-input" class="visually-hidden">Search shop</label>
+          <input
+            id="shop-search-input"
+            type="search"
+            class="me-search-input"
+            placeholder="Search runners, boards, outfits..."
+            autocomplete="off"
+          />
+        </div>
+
+        <div id="shop-feedback" class="shop-feedback" role="status" aria-live="polite" hidden></div>
+
         <h1 id="shop-title" class="visually-hidden">Shop</h1>
+        <div id="shop-preview-card" class="shop-preview-card" hidden></div>
         <div id="shop-body" class="shop-scroll-body"></div>
       </dialog>
 
-      <!-- Missions Modal -->
+      <!-- Missions Modal (Screen 4: Daily & Weekly Missions + Reward Previews) -->
       <dialog id="missions-dialog" class="arcade-sheet-dialog compact-sheet" closedby="any" aria-labelledby="missions-title">
         <div class="sheet-banner">
           <h1 id="missions-title">Missions — Multiplier x<span id="missions-mult-val">1</span></h1>
           <form method="dialog">
             <button type="submit" class="sheet-close-x" aria-label="Close missions">✕</button>
           </form>
+        </div>
+        <div class="sheet-tabs" role="tablist" aria-label="Mission schedules">
+          <button type="button" role="tab" class="mission-tab-btn" data-mission-tab="daily" aria-selected="true">
+            Daily Missions
+          </button>
+          <button type="button" role="tab" class="mission-tab-btn" data-mission-tab="weekly" aria-selected="false">
+            Weekly Missions
+          </button>
         </div>
         <div id="missions-list" class="missions-list"></div>
       </dialog>
@@ -390,27 +454,86 @@
         <div id="events-list" class="missions-list"></div>
       </dialog>
 
-      <!-- Settings Modal -->
+      <!-- Settings Modal (Screen 6: Graphics, Sound, Controls, Accessibility, Language, Performance) -->
       <dialog id="settings-dialog" class="game-dialog compact-dialog" closedby="any" aria-labelledby="settings-title">
         <div class="dialog-header">
-          <h1 id="settings-title">Settings</h1>
+          <h1 id="settings-title" data-i18n="settings.title">Settings</h1>
           <form method="dialog">
             <button type="submit" class="btn-close-dialog" aria-label="Close settings">✕</button>
           </form>
         </div>
-        <div class="dialog-actions">
-          <button id="btn-settings-mute" type="button" class="btn-secondary">Sound Effects: ON</button>
-          <button id="btn-settings-ghost" type="button" class="btn-secondary">Ghost PB Runner: OFF</button>
-          <button id="btn-settings-reduced-fx" type="button" class="btn-secondary">Shake &amp; Flash: FULL</button>
-          <button id="btn-settings-handedness" type="button" class="btn-secondary">HUD Layout: Right-Handed</button>
-          <button id="btn-open-backup" type="button" class="btn-secondary">💾 Save Backup (Export / Import)</button>
-          <p class="controls-hint">
-            <strong>Controls:</strong> Move <kbd>←</kbd><kbd>→</kbd>/<kbd>A</kbd><kbd>D</kbd> ·
-            Jump <kbd>↑</kbd>/<kbd>W</kbd>/<kbd>Space</kbd> · Roll/Slam <kbd>↓</kbd>/<kbd>S</kbd> ·
-            Hoverboard <kbd>Shift</kbd>/<kbd>E</kbd> or Double-Tap ·
-            Focus <kbd>F</kbd> · Camera <kbd>C</kbd>
-          </p>
-          <button id="btn-reset-save" type="button" class="btn-ghost">Reset Save Data</button>
+        <div class="settings-sections">
+          <div class="settings-section">
+            <div class="settings-section-title" data-i18n="settings.secGraphics">Graphics &amp; Performance</div>
+            <label class="settings-row">
+              <span data-i18n="settings.qualityLabel">Graphics Quality</span>
+              <select id="settings-quality-select" class="settings-select">
+                <option value="auto">Auto Adaptive (Smart FPS)</option>
+                <option value="high">High (Shadows + Sharp)</option>
+                <option value="balanced">Balanced (Shadows + Fast)</option>
+                <option value="performance">Performance (60 FPS Boost)</option>
+              </select>
+            </label>
+            <button id="btn-settings-fps" type="button" class="btn-secondary">Live FPS Counter: OFF</button>
+            <button id="btn-settings-fullscreen" type="button" class="btn-secondary">Fullscreen Mode: OFF</button>
+          </div>
+
+          <div class="settings-section">
+            <div class="settings-section-title" data-i18n="settings.secAudio">Sound &amp; Ghost</div>
+            <button id="btn-settings-mute" type="button" class="btn-secondary">Master Audio: ON</button>
+            <div class="audio-slider-row">
+              <button id="btn-settings-music-mute" type="button" class="profile-mini-btn">🎵 Music: ON</button>
+              <label for="settings-music-volume" class="visually-hidden">Music Volume</label>
+              <input id="settings-music-volume" type="range" class="audio-range-slider" min="0" max="100" value="65" />
+              <span id="settings-music-val" class="audio-pct-label">65%</span>
+            </div>
+            <div class="audio-slider-row">
+              <button id="btn-settings-sfx-mute" type="button" class="profile-mini-btn">🔊 SFX: ON</button>
+              <label for="settings-sfx-volume" class="visually-hidden">Effects Volume</label>
+              <input id="settings-sfx-volume" type="range" class="audio-range-slider" min="0" max="100" value="85" />
+              <span id="settings-sfx-val" class="audio-pct-label">85%</span>
+            </div>
+            <button id="btn-settings-ghost" type="button" class="btn-secondary">Ghost PB Runner: OFF</button>
+          </div>
+
+          <div class="settings-section">
+            <div class="settings-section-title" data-i18n="settings.secControls">Controls &amp; Accessibility</div>
+            <label class="settings-row">
+              <span data-i18n="settings.swipeLabel">Touch Swipe Sensitivity</span>
+              <select id="settings-swipe-select" class="settings-select">
+                <option value="fast">Fast (16px Swipe)</option>
+                <option value="normal">Balanced (24px Swipe)</option>
+                <option value="relaxed">Precision (34px Swipe)</option>
+              </select>
+            </label>
+            <button id="btn-settings-reduced-fx" type="button" class="btn-secondary">Shake &amp; Flash: FULL</button>
+            <button id="btn-settings-handedness" type="button" class="btn-secondary">HUD Layout: Right-Handed</button>
+            <button id="btn-settings-controls-guide" type="button" class="btn-secondary">⌨️ Keyboard &amp; Touch Guide (?)</button>
+            <p class="controls-hint">
+              <strong>Controls:</strong> Move <kbd>←</kbd><kbd>→</kbd>/<kbd>A</kbd><kbd>D</kbd> ·
+              Jump <kbd>↑</kbd>/<kbd>W</kbd>/<kbd>Space</kbd> · Roll/Slam <kbd>↓</kbd>/<kbd>S</kbd> ·
+              Hoverboard <kbd>Shift</kbd>/<kbd>E</kbd> or Double-Tap ·
+              Focus <kbd>F</kbd> · Camera <kbd>C</kbd>
+            </p>
+          </div>
+
+          <div class="settings-section">
+            <div class="settings-section-title" data-i18n="settings.secLang">Language &amp; Save Data</div>
+            <label class="settings-row">
+              <span data-i18n="settings.langLabel">Language</span>
+              <select id="settings-lang-select" class="settings-select">
+                <option value="en">English</option>
+                <option value="hi">हिन्दी (Hindi)</option>
+                <option value="es">Español</option>
+              </select>
+            </label>
+            <button id="btn-open-backup" type="button" class="btn-secondary" data-i18n="settings.backupBtn">
+              💾 Save Backup (Export / Import)
+            </button>
+            <button id="btn-reset-save" type="button" class="btn-ghost" data-i18n="settings.resetBtn">
+              Reset Save Data
+            </button>
+          </div>
         </div>
       </dialog>
 
@@ -445,22 +568,72 @@
         </form>
       </dialog>
 
-      <!-- Pause Modal -->
-      <dialog id="pause-dialog" class="game-dialog compact-dialog" aria-labelledby="pause-title">
-        <h1 id="pause-title">Game Paused</h1>
-        <p class="dialog-sub">Catch your breath before hitting the tracks again.</p>
-        <div class="dialog-actions">
-          <button id="btn-resume" type="button" class="btn-primary" autofocus>Resume Run</button>
-          <button id="btn-pause-photo" type="button" class="btn-secondary">📸 Photo Mode</button>
-          <button id="btn-pause-restart" type="button" class="btn-secondary">Restart Run</button>
-          <button id="btn-pause-menu" type="button" class="btn-ghost">Home Menu</button>
+      <!-- Reusable Purchase / Action Confirmation Modal -->
+      <dialog id="confirm-dialog" class="game-dialog compact-dialog confirm-dialog" closedby="any" aria-labelledby="confirm-title">
+        <div id="confirm-preview" class="confirm-preview" aria-hidden="true"></div>
+        <h1 id="confirm-title">Confirm Purchase</h1>
+        <p id="confirm-desc" class="dialog-sub"></p>
+        <div id="confirm-cost-pill" class="confirm-cost-pill"></div>
+        <div class="go-secondary-row" style="margin-top:0.75rem;">
+          <button id="btn-confirm-no" type="button" class="btn-secondary">Cancel</button>
+          <button id="btn-confirm-yes" type="button" class="btn-primary" autofocus>Confirm</button>
         </div>
       </dialog>
 
-      <!-- Game Over Modal -->
+      <!-- Pause Modal -->
+      <dialog id="pause-dialog" class="game-dialog compact-dialog" aria-labelledby="pause-title">
+        <h1 id="pause-title" data-i18n="pause.title">Game Paused</h1>
+        <p class="dialog-sub">Catch your breath before hitting the tracks again.</p>
+        <div class="dialog-actions">
+          <button id="btn-resume" type="button" class="btn-primary" data-i18n="pause.resume" autofocus>Resume Run</button>
+          <button id="btn-pause-photo" type="button" class="btn-secondary">📸 Photo Mode</button>
+          <button id="btn-pause-controls" type="button" class="btn-secondary">⌨️ Controls Guide</button>
+          <button id="btn-pause-restart" type="button" class="btn-secondary" data-i18n="pause.restart">Restart Run</button>
+          <button id="btn-pause-menu" type="button" class="btn-ghost" data-i18n="pause.home">Home Menu</button>
+        </div>
+      </dialog>
+
+      <!-- Responsive Keyboard & Touch Shortcut Guide Modal -->
+      <dialog id="controls-dialog" class="game-dialog compact-dialog" closedby="any" aria-labelledby="controls-title">
+        <div class="dialog-header">
+          <h1 id="controls-title">⌨️ Controls &amp; Shortcuts</h1>
+          <form method="dialog">
+            <button type="submit" class="btn-close-dialog" aria-label="Close controls guide">✕</button>
+          </form>
+        </div>
+        <div class="controls-guide-grid">
+          <div class="controls-guide-card">
+            <h2>🖥️ Desktop Keyboard</h2>
+            <ul class="controls-shortcut-list">
+              <li><span>Switch Lanes</span><span><kbd>←</kbd> <kbd>→</kbd> / <kbd>A</kbd> <kbd>D</kbd></span></li>
+              <li><span>Jump</span><span><kbd>↑</kbd> / <kbd>W</kbd> / <kbd>Space</kbd></span></li>
+              <li><span>Roll / Fast Slam</span><span><kbd>↓</kbd> / <kbd>S</kbd></span></li>
+              <li><span>Hoverboard Shield</span><span><kbd>Shift</kbd> / <kbd>E</kbd></span></li>
+              <li><span>Focus Slow-Mo</span><span><kbd>F</kbd></span></li>
+              <li><span>Cycle Camera</span><span><kbd>C</kbd></span></li>
+              <li><span>Pause / Resume</span><span><kbd>P</kbd> / <kbd>Esc</kbd></span></li>
+              <li><span>Shortcut Guide</span><span><kbd>?</kbd> / <kbd>F1</kbd></span></li>
+            </ul>
+          </div>
+          <div class="controls-guide-card">
+            <h2>📱 Mobile &amp; Tablet Touch</h2>
+            <ul class="controls-shortcut-list">
+              <li><span>Switch Lanes</span><span>Swipe Left / Right</span></li>
+              <li><span>Jump</span><span>Swipe Up</span></li>
+              <li><span>Roll / Fast Slam</span><span>Swipe Down</span></li>
+              <li><span>Hoverboard Shield</span><span>Double-Tap Screen</span></li>
+              <li><span>3D Garage / Photo</span><span>Drag Model / Camera</span></li>
+              <li><span>Auto-Safe Pause</span><span>Rotate / Switch App</span></li>
+            </ul>
+          </div>
+        </div>
+      </dialog>
+
+      <!-- Game Over Modal (Screen 5: Results, Personal Best, XP, Achievements) -->
       <dialog id="gameover-dialog" class="game-dialog compact-dialog" closedby="none" aria-labelledby="gameover-title">
         <div id="new-best-badge" class="new-best-badge" hidden>NEW BEST SCORE!</div>
         <h1 id="gameover-title">Run Finished!</h1>
+        <div id="go-pb-line" class="go-pb-line">Personal Best: 0</div>
 
         <div id="go-highlight-wrap" class="go-highlight-wrap" hidden>
           <img id="go-highlight-img" class="go-highlight-img" alt="Run highlight snapshot" />
@@ -473,17 +646,26 @@
             <strong id="go-score" class="tile-value">0</strong>
           </div>
           <div class="go-stat">
+            <span class="tile-label">Distance</span>
+            <strong id="go-distance" class="tile-value">0m</strong>
+          </div>
+          <div class="go-stat">
             <span class="tile-label">Coins</span>
             <strong id="go-coins" class="tile-value coin-text">0</strong>
           </div>
           <div class="go-stat">
-            <span class="tile-label">Distance</span>
-            <strong id="go-distance" class="tile-value">0m</strong>
+            <span class="tile-label">XP Earned</span>
+            <strong id="go-xp" class="tile-value xp-text">+0 XP</strong>
           </div>
         </div>
 
+        <div id="go-achievements-wrap" class="go-achievements-wrap" hidden>
+          <div class="tile-label">Achievements &amp; Milestones</div>
+          <div id="go-achievements-list" class="go-achievements-list"></div>
+        </div>
+
         <div class="dialog-actions">
-          <button id="btn-play-again" type="button" class="btn-primary btn-play-again-hero" autofocus>
+          <button id="btn-play-again" type="button" class="btn-primary btn-play-again-hero" data-i18n="results.playAgain" autofocus>
             ▶ Play Again
           </button>
 
@@ -506,13 +688,179 @@
           </div>
 
           <div class="go-secondary-row">
-            <button id="btn-share-card" type="button" class="btn-secondary">
-              📸 Share Run Card
+            <button id="btn-go-leaderboard" type="button" class="btn-secondary">
+              🏆 Leaderboard
             </button>
-            <button id="btn-go-menu" type="button" class="btn-ghost">
+            <button id="btn-share-card" type="button" class="btn-secondary">
+              📸 Share Card
+            </button>
+            <button id="btn-go-menu" type="button" class="btn-ghost" data-i18n="results.home">
               🏠 Home &amp; Garage
             </button>
           </div>
+        </div>
+      </dialog>
+
+      <!-- Player Profile & Statistics Modal -->
+      <dialog id="profile-dialog" class="game-dialog compact-dialog profile-dialog-wide" closedby="any" aria-labelledby="profile-title">
+        <div class="dialog-header">
+          <h1 id="profile-title" data-i18n="profile.title">Runner Profile &amp; Stats</h1>
+          <form method="dialog">
+            <button type="submit" class="btn-close-dialog" aria-label="Close profile">✕</button>
+          </form>
+        </div>
+
+        <div class="profile-hero-card">
+          <div class="profile-avatar-wrap">
+            <div id="profile-avatar" class="profile-avatar" aria-hidden="true"></div>
+            <button id="btn-profile-avatar-toggle" type="button" class="profile-mini-btn" aria-expanded="false" aria-controls="profile-avatar-picker" title="Change avatar">
+              Change
+            </button>
+          </div>
+          <div class="profile-hero-meta">
+            <div class="profile-name-row">
+              <strong id="profile-name" class="product-name">Metro Runner</strong>
+              <span id="profile-level-pill" class="profile-level-badge">Level 1</span>
+            </div>
+            <div class="profile-edit-row">
+              <label for="profile-username-input" class="visually-hidden">Runner Username</label>
+              <input id="profile-username-input" type="text" class="profile-username-input" maxlength="22" placeholder="Runner name..." />
+              <button id="btn-profile-save-name" type="button" class="profile-mini-btn">Save</button>
+            </div>
+            <div id="profile-fav-runner" class="card-sub-desc">Favorite: Jake</div>
+            <div id="profile-xp-label" class="card-sub-desc">0 / 120 XP to Level 2</div>
+            <progress id="profile-xp-bar" class="mission-progress" max="120" value="0"></progress>
+          </div>
+        </div>
+
+        <div id="profile-avatar-picker" class="profile-avatar-picker" hidden></div>
+
+        <div class="missions-tablist profile-tablist" role="tablist" aria-label="Profile sections">
+          <button type="button" role="tab" class="profile-tab-btn" data-profile-tab="stats" aria-selected="true">Stats</button>
+          <button type="button" role="tab" class="profile-tab-btn" data-profile-tab="achievements" aria-selected="false">
+            Achievements <span id="profile-ach-count-pill" class="profile-tab-pill">0/15</span>
+          </button>
+          <button type="button" role="tab" class="profile-tab-btn" data-profile-tab="history" aria-selected="false">History</button>
+          <button type="button" role="tab" class="profile-tab-btn" data-profile-tab="cloud" aria-selected="false">Cloud</button>
+        </div>
+
+        <div id="profile-panel-stats" class="profile-tab-panel">
+          <div id="profile-stats-grid" class="profile-stats-grid"></div>
+          <div class="profile-sync-bar">
+            <span id="profile-sync-status" class="card-sub-desc">📶 Offline Ready · Saved Locally</span>
+            <button id="btn-profile-sync" type="button" class="profile-mini-btn">↻ Sync Now</button>
+          </div>
+        </div>
+
+        <div id="profile-panel-achievements" class="profile-tab-panel" hidden>
+          <div id="profile-ach-filters" class="profile-ach-filters"></div>
+          <div id="profile-achievements-list" class="profile-scroll-list"></div>
+        </div>
+
+        <div id="profile-panel-history" class="profile-tab-panel" hidden>
+          <div id="profile-history-list" class="profile-scroll-list"></div>
+        </div>
+
+        <div id="profile-panel-cloud" class="profile-tab-panel" hidden>
+          <div id="cloud-conn-banner" class="profile-sync-bar">
+            <span id="cloud-conn-status" class="card-sub-desc">Checking online services...</span>
+            <button id="btn-open-leaderboard-from-profile" type="button" class="profile-mini-btn">🏆 Ranks</button>
+          </div>
+
+          <div id="auth-logged-out-view" class="cloud-auth-card">
+            <div class="cloud-auth-switch" role="group" aria-label="Authentication mode">
+              <button id="btn-auth-mode-login" type="button" class="profile-ach-filter-btn is-active">Sign In</button>
+              <button id="btn-auth-mode-register" type="button" class="profile-ach-filter-btn">Create Account</button>
+            </div>
+            <div class="cloud-auth-fields">
+              <div id="auth-username-row">
+                <label for="auth-username-input" class="visually-hidden">Username</label>
+                <input id="auth-username-input" type="text" class="profile-username-input" maxlength="22" placeholder="Username (3-22 chars)" hidden />
+              </div>
+              <div>
+                <label for="auth-email-input" class="visually-hidden">Email or Username</label>
+                <input id="auth-email-input" type="text" class="profile-username-input" maxlength="120" placeholder="Email or Username" />
+              </div>
+              <div>
+                <label for="auth-password-input" class="visually-hidden">Password</label>
+                <input id="auth-password-input" type="password" class="profile-username-input" minlength="8" maxlength="128" placeholder="Password (min 8 chars)" />
+              </div>
+              <button id="btn-auth-submit" type="button" class="btn-primary">🔐 Sign In</button>
+              <div id="auth-feedback" class="card-sub-desc" aria-live="polite"></div>
+            </div>
+          </div>
+
+          <div id="auth-logged-in-view" class="cloud-auth-card" hidden>
+            <div class="mission-top">
+              <strong id="cloud-account-identity">@player</strong>
+              <span id="cloud-save-version-pill" class="profile-level-badge">Local Only</span>
+            </div>
+            <div id="cloud-account-sub" class="card-sub-desc">Cross-device cloud sync ready.</div>
+            <div class="cloud-action-grid">
+              <button id="btn-cloud-save" type="button" class="btn-primary">☁️ Save to Cloud</button>
+              <button id="btn-cloud-restore" type="button" class="btn-secondary">⬇ Restore Cloud</button>
+              <button id="btn-cloud-sync-now" type="button" class="btn-secondary">🔄 Smart Merge</button>
+              <button id="btn-auth-logout" type="button" class="btn-ghost">Sign Out</button>
+            </div>
+            <div id="cloud-conflict-box" class="cloud-conflict-box" hidden>
+              <div id="cloud-conflict-msg" class="card-sub-desc">Cloud version differs from local save.</div>
+              <div class="cloud-action-grid">
+                <button id="btn-conflict-merge" type="button" class="pill-action-btn">🔀 Merge Saves</button>
+                <button id="btn-conflict-pull" type="button" class="pill-action-btn">⬇ Use Cloud</button>
+              </div>
+            </div>
+            <div id="cloud-snapshots-wrap" class="cloud-snapshots-wrap">
+              <div class="card-sub-desc" style="font-weight:800;">Recent Cloud Versions</div>
+              <div id="cloud-snapshots-list" class="profile-scroll-list" style="max-block-size:120px;"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="go-secondary-row" style="margin-top:0.85rem;">
+          <button id="btn-profile-albums" type="button" class="btn-primary">🏆 Albums &amp; Stickers</button>
+          <button id="btn-profile-backup" type="button" class="btn-secondary">💾 Save Backup</button>
+        </div>
+      </dialog>
+
+      <!-- Global / Weekly / Monthly Leaderboard Modal -->
+      <dialog id="leaderboard-dialog" class="arcade-sheet-dialog compact-sheet" closedby="any" aria-labelledby="leaderboard-title">
+        <div class="dialog-header">
+          <h1 id="leaderboard-title">🏆 Global Leaderboard</h1>
+          <form method="dialog">
+            <button type="submit" class="btn-close-dialog" aria-label="Close leaderboard">✕</button>
+          </form>
+        </div>
+
+        <div class="lb-toolbar">
+          <div class="missions-tablist" role="tablist" aria-label="Leaderboard timeframe">
+            <button type="button" role="tab" class="lb-period-btn" data-lb-period="global" aria-selected="true">Global</button>
+            <button type="button" role="tab" class="lb-period-btn" data-lb-period="weekly" aria-selected="false">Weekly</button>
+            <button type="button" role="tab" class="lb-period-btn" data-lb-period="monthly" aria-selected="false">Monthly</button>
+          </div>
+          <label for="lb-mode-select" class="visually-hidden">Run mode filter</label>
+          <select id="lb-mode-select" class="me-filter-select" style="max-inline-size:150px;">
+            <option value="all">All Modes</option>
+            <option value="classic">Classic</option>
+            <option value="coin_rush">Coin Rush</option>
+            <option value="no_board">No-Board</option>
+            <option value="rooftop">Rooftop</option>
+          </select>
+        </div>
+
+        <div id="lb-personal-card" class="mission-set-banner" style="margin-bottom:0.6rem;">
+          <div>
+            <strong id="lb-personal-rank">Your Rank: —</strong>
+            <div id="lb-personal-sub" class="card-sub-desc">Sign in via Profile → Cloud to compete globally!</div>
+          </div>
+          <button id="btn-lb-open-account" type="button" class="profile-mini-btn">Account</button>
+        </div>
+
+        <div id="lb-list" class="missions-list lb-list"></div>
+
+        <div class="lb-pagination">
+          <button id="btn-lb-prev" type="button" class="profile-mini-btn" disabled>◀ Prev</button>
+          <span id="lb-page-label" class="card-sub-desc">Page 1 / 1</span>
+          <button id="btn-lb-next" type="button" class="profile-mini-btn" disabled>Next ▶</button>
         </div>
       </dialog>
 

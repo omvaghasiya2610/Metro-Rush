@@ -1,7 +1,19 @@
+# Dependencies & build artifacts
 node_modules/
 dist/
+coverage/
+*.tsbuildinfo
+
+# Local SQLite database & deployment cache
+data/
 .vercel/
+
+# OS & editor files
 .DS_Store
+Thumbs.db
+
+# Environment variables & local secrets (keep .env.example tracked)
 *.local
 .env
 .env.*
+!.env.example

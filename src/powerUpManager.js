@@ -46,7 +46,6 @@ export const POWERUP_CONFIG = {
 };
 
 export const HOVERBOARD_DURATION = 24;
-export const HOVERBOARD_PRICE = 250;
 
 /**
  * Tracks active timed power-ups, upgrade duration scaling, run boosters,
@@ -110,10 +109,26 @@ export class PowerUpManager {
   }
 
   /** @param {'magnet'|'jetpack'|'sneakers'|'multiplier'} type */
+  getPowerUpStats(type) {
+    const cfg = POWERUP_CONFIG[type];
+    const lvl = this.levels[type] ?? 1;
+    const currentDuration = cfg.baseDuration + (lvl - 1) * cfg.stepDuration;
+    const isMax = lvl >= cfg.maxLevel;
+    const nextDuration = isMax ? currentDuration : currentDuration + cfg.stepDuration;
+    const upgradeCost = isMax ? 0 : cfg.upgradeCosts[lvl - 1];
+    return { level: lvl, maxLevel: cfg.maxLevel, currentDuration, nextDuration, upgradeCost, isMax };
+  }
+
+  /** @param {'magnet'|'jetpack'|'sneakers'|'multiplier'} type */
   activate(type, customDuration = null) {
     const duration = customDuration ?? this.getDuration(type);
-    this.active[type].remaining = duration;
-    this.active[type].max = duration;
+    const curRemaining = this.active[type].remaining;
+    const nextRemaining =
+      curRemaining > 0
+        ? Math.min(duration * 1.35, curRemaining + duration * 0.5)
+        : duration;
+    this.active[type].remaining = nextRemaining;
+    this.active[type].max = Math.max(this.active[type].max || duration, nextRemaining);
   }
 
   activateScoreBooster() {
@@ -148,6 +163,7 @@ export class PowerUpManager {
   resetRun() {
     for (const key of Object.keys(this.active)) {
       this.active[key].remaining = 0;
+      this.active[key].max = this.getDuration(key);
     }
     this.hoverboardRemaining = 0;
     this.invincibilityTimer = 0;
@@ -219,6 +235,7 @@ export class PowerUpManager {
         color: '#00f5d4',
         remaining: this.hoverboardRemaining,
         max: this.hoverboardMax,
+        expiring: this.hoverboardRemaining <= 2.2,
       });
     }
     if (this.jackpotTimer > 0) {
@@ -228,6 +245,7 @@ export class PowerUpManager {
         color: '#a855f7',
         remaining: this.jackpotTimer,
         max: 6.0,
+        expiring: this.jackpotTimer <= 2.0,
       });
     }
     for (const key of ['jetpack', 'magnet', 'sneakers', 'multiplier']) {
@@ -239,6 +257,7 @@ export class PowerUpManager {
           color: POWERUP_CONFIG[key].color,
           remaining: state.remaining,
           max: state.max,
+          expiring: state.remaining <= 2.2,
         });
       }
     }

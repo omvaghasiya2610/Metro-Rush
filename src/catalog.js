@@ -2,6 +2,8 @@
  * Product catalog for Hoverboards, Board Abilities, Characters, Missions, Events, and Shop bundles.
  */
 
+import { CITY_ENVIRONMENTS } from './env/environmentConfigs.js';
+
 export const BOARD_ABILITIES = {
   superJump: {
     id: 'superJump',
@@ -545,53 +547,7 @@ export function getNextWordHunt(prevWordHunt = {}) {
   };
 }
 
-export const WORLD_TOUR_CITIES = [
-  {
-    id: 'neon_metro',
-    name: 'Neon Metro',
-    icon: '🌆',
-    desc: 'Classic bright skyline transitioning into cyan neon nights.',
-    skyDay: 0x74ccf4,
-    skyTop: 0x1d4ed8,
-    skyMid: 0x60a5fa,
-    skyHorizon: 0xbfe9ff,
-    fogDay: 0x90dbf4,
-    railHighlight: 0xf1f5f9,
-    railEmissive: 0x0ea5e9,
-    archGlow: 0xe0f2fe,
-    cityTint: 0xffffff,
-  },
-  {
-    id: 'monsoon_express',
-    name: 'Monsoon Express',
-    icon: '🌧️',
-    desc: 'Emerald twilight mist, silver-lit steel tracks, and cool rain glow.',
-    skyDay: 0x3b8ea5,
-    skyTop: 0x0f172a,
-    skyMid: 0x0f766e,
-    skyHorizon: 0x99f6e4,
-    fogDay: 0x5eead4,
-    railHighlight: 0x99f6e4,
-    railEmissive: 0x14b8a6,
-    archGlow: 0x67e8f9,
-    cityTint: 0xa7f3d0,
-  },
-  {
-    id: 'festive_station',
-    name: 'Festive Station',
-    icon: '🏮',
-    desc: 'Warm carnival lantern amber, crimson arches, and golden confetti skies.',
-    skyDay: 0xfb7185,
-    skyTop: 0x7f1d1d,
-    skyMid: 0xf97316,
-    skyHorizon: 0xfef08a,
-    fogDay: 0xfdba74,
-    railHighlight: 0xfef08a,
-    railEmissive: 0xf59e0b,
-    archGlow: 0xfde047,
-    cityTint: 0xffe4e6,
-  },
-];
+export const WORLD_TOUR_CITIES = CITY_ENVIRONMENTS;
 
 export const RUN_MODES = [
   {
@@ -795,4 +751,50 @@ export function generateMissionSet(tier) {
       completed: false,
     };
   });
+}
+
+export function getWeekStartKey(date = new Date()) {
+  const d = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  const day = (d.getDay() + 6) % 7;
+  d.setDate(d.getDate() - day);
+  return getTodayDateKey(d);
+}
+
+export const WEEKLY_MISSION_TEMPLATES = [
+  { id: 'coins', title: 'Collect {target} Coins this week', target: 1500, rewardCoins: 900, rewardKeys: 3, rewardXp: 120 },
+  { id: 'distance', title: 'Cover {target}m total distance', target: 6500, rewardCoins: 1100, rewardKeys: 4, rewardXp: 140 },
+  { id: 'jumps', title: 'Perform {target} Jumps', target: 120, rewardCoins: 700, rewardKeys: 2, rewardXp: 100 },
+  { id: 'rolls', title: 'Perform {target} Rolls', target: 90, rewardCoins: 750, rewardKeys: 2, rewardXp: 100 },
+  { id: 'boards', title: 'Activate {target} Hoverboards', target: 8, rewardCoins: 850, rewardKeys: 3, rewardXp: 110 },
+  { id: 'powerups', title: 'Collect {target} Power-Ups', target: 25, rewardCoins: 800, rewardKeys: 3, rewardXp: 120 },
+];
+
+/**
+ * Generates 3 deterministic weekly missions with coin, key, and season XP rewards.
+ * @param {string} weekKey
+ */
+export function generateWeeklyMissions(weekKey = getWeekStartKey()) {
+  let seed = 0;
+  for (let i = 0; i < weekKey.length; i += 1) {
+    seed = (seed * 33 + weekKey.charCodeAt(i)) >>> 0;
+  }
+  const picks = [];
+  const pool = [...WEEKLY_MISSION_TEMPLATES];
+  while (picks.length < 3 && pool.length > 0) {
+    const idx = seed % pool.length;
+    const tpl = pool.splice(idx, 1)[0];
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    picks.push({
+      id: tpl.id,
+      label: tpl.title.replace('{target}', tpl.target.toLocaleString()),
+      target: tpl.target,
+      progress: 0,
+      completed: false,
+      claimed: false,
+      rewardCoins: tpl.rewardCoins,
+      rewardKeys: tpl.rewardKeys,
+      rewardXp: tpl.rewardXp,
+    });
+  }
+  return picks;
 }

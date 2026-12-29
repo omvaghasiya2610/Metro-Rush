@@ -59,28 +59,57 @@ gl_Position = projectionMatrix * mvPosition;`
  * @param {{ repeatX?: number, repeatY?: number, srgb?: boolean }} [options]
  * @returns {THREE.CanvasTexture}
  */
+let _defaultTexScale = 1;
+let _defaultAnisotropy = 4;
+
 function makeCanvasTexture(width, height, drawFn, options = {}) {
+  const scale = Number.isFinite(options.scale) ? Math.max(0.25, Math.min(1, options.scale)) : _defaultTexScale;
+  const targetW = Math.max(32, Math.round(width * scale));
+  const targetH = Math.max(32, Math.round(height * scale));
   const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
+  canvas.width = targetW;
+  canvas.height = targetH;
   const ctx = canvas.getContext('2d');
-  drawFn(ctx, width, height);
+  if (ctx) {
+    ctx.save();
+    if (scale !== 1) ctx.scale(targetW / width, targetH / height);
+    drawFn(ctx, width, height);
+    ctx.restore();
+  }
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(options.repeatX ?? 1, options.repeatY ?? 1);
   tex.colorSpace = options.srgb === false ? THREE.NoColorSpace : THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
+  tex.generateMipmaps = options.mipmaps !== false;
+  tex.minFilter = tex.generateMipmaps ? THREE.LinearMipmapLinearFilter : THREE.LinearFilter;
+  tex.anisotropy = Math.min(4, Number(options.anisotropy) || _defaultAnisotropy);
   tex.needsUpdate = true;
   return tex;
 }
 
 /**
- * Builds all procedural textures needed across the subway world.
- * Zero external image assets required.
+ * Disposes all GPU textures inside a texture dictionary safely.
+ * @param {Record<string, THREE.Texture> | null | undefined} texMap
  */
-export function createWorldTextures() {
+export function disposeWorldTextures(texMap) {
+  if (!texMap || typeof texMap !== 'object') return;
+  for (const val of Object.values(texMap)) {
+    val?.dispose?.();
+  }
+}
+
+/**
+ * Builds all procedural textures needed across the subway world.
+ * Supports adaptive downscaling for constrained GPUs / mobile devices.
+ */
+export function createWorldTextures(options = {}) {
+  const texScale = Number.isFinite(options.scale) ? options.scale : 1;
+  const anisotropy = Number.isFinite(options.anisotropy) ? options.anisotropy : 4;
+  _defaultTexScale = Math.max(0.25, Math.min(1, texScale));
+  _defaultAnisotropy = Math.min(4, Math.max(1, anisotropy));
+  try {
   // 1. Gravel ballast & track bed texture (3 parallel lane beds)
   const trackBed = makeCanvasTexture(
     512,
@@ -122,7 +151,7 @@ export function createWorldTextures() {
       ctx.fillRect(w * 0.345 - 2, 0, 4, h);
       ctx.fillRect(w * 0.655 - 2, 0, 4, h);
     },
-    { repeatX: 1, repeatY: 4 }
+    { repeatX: 1, repeatY: 4, scale: texScale, anisotropy }
   );
 
   // 2. Wooden railway sleeper plank texture
@@ -679,6 +708,10 @@ export function createWorldTextures() {
       }
     }),
   };
+  } finally {
+    _defaultTexScale = 1;
+    _defaultAnisotropy = 4;
+  }
 }
 
 /**

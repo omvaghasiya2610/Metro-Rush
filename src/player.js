@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { BOARDS, CHARACTERS } from './catalog.js';
+import { CharacterAnimationManager } from './animation/animationManager.js';
 
 export const LANE_WIDTH = 2.6;
 export const GRAVITY = -46.0;
@@ -90,6 +91,7 @@ export class Player {
     this.startTurnTimer = 0;
     this.hiddenByCamera = false;
     this.idleStyle = 'hero';
+    this.animManager = new CharacterAnimationManager();
 
     this._buildCharacterMesh();
     this.setCharacterAppearance(CHARACTERS[0]);
@@ -760,40 +762,83 @@ export class Player {
     this.hoverboardGroup.scale.set(scaleX, 1, 1);
   }
 
+  setReducedMotion(enabled) {
+    this.animManager?.setReducedMotion(enabled);
+  }
+
+  triggerVictory(duration = 2.6) {
+    this.animManager?.triggerVictory(duration);
+  }
+
+  triggerTrick(kind = 'kickflip') {
+    this.animManager?.triggerHoverboardTrick(kind);
+  }
+
+  triggerReaction(kind, duration = 0.45, dir = 1) {
+    this.animManager?.triggerReaction(kind, duration, dir);
+  }
+
   /**
    * Expressive hero stance on the Home Lobby screen (3/4 toward camera with natural knees/elbows).
    */
   poseLobby(bobTime) {
     this.visual.visible = true;
     this.hoverboardGroup.visible = false;
+    this.hoverboardGroup.rotation.set(0, 0, 0);
     this.jetpackGroup.visible = false;
     this.backpackMesh.visible = true;
     this.leftSuperSole.visible = false;
     this.rightSuperSole.visible = false;
     this.magnetVisual.visible = false;
 
-    const breathe = Math.sin(bobTime * 2.4);
+    const motionScale = this.animManager?.reducedMotion ? 0.25 : 1.0;
+    if (this.animManager && this.animManager.victoryTimer > 0) {
+      this.animManager.step(0.016, { victory: true });
+      const p = this.animManager.pose;
+      this.rollPivot.position.set(0, p.rollPivotY, 0);
+      this.rollPivot.rotation.set(0, 0, 0);
+      this.bodyRig.rotation.y = p.bodyYaw;
+      this.visual.scale.set(1, 1, 1);
+      this.visual.position.set(0, p.yOffset, 0);
+      this.visual.rotation.set(0, Math.PI - 0.34, 0);
+      this.torsoGroup.rotation.set(p.torsoX, p.torsoY, p.torsoZ);
+      this.headGroup.rotation.set(p.headX, p.headY, 0);
+      this.leftLegPivot.rotation.set(p.leftLegX, 0, -0.06);
+      this.leftKneePivot.rotation.set(p.leftKneeX, 0, 0);
+      this.rightLegPivot.rotation.set(p.rightLegX, 0, 0.06);
+      this.rightKneePivot.rotation.set(p.rightKneeX, 0, 0);
+      this.leftArmPivot.rotation.set(p.leftArmX, 0, p.leftArmZ);
+      this.leftElbowPivot.rotation.set(p.leftElbowX, 0, 0);
+      this.rightArmPivot.rotation.set(p.rightArmX, 0, p.rightArmZ);
+      this.rightElbowPivot.rotation.set(p.rightElbowX, 0, 0);
+      return;
+    }
+
+    const breathe = Math.sin(bobTime * 2.3) * motionScale;
+    const sway = Math.sin(bobTime * 0.9) * motionScale;
+    const trainGlance = Math.sin(bobTime * 0.55) * 0.14 * motionScale;
     this.rollPivot.position.set(0, 0.56, 0);
     this.rollPivot.rotation.set(0, 0, 0);
     this.bodyRig.rotation.set(0, 0, 0);
     this.visual.scale.set(1, 1, 1);
-    this.visual.position.set(0, Math.abs(breathe) * 0.02, 0);
-    this.visual.rotation.set(0, Math.PI - 0.48 + Math.sin(bobTime * 0.85) * 0.07, 0);
+    this.visual.position.set(sway * 0.022, Math.abs(breathe) * 0.024, 0);
+    this.visual.rotation.set(0, Math.PI - 0.34 + sway * 0.08, sway * 0.018);
 
-    // Slight confident lean & head look toward camera
-    this.torsoGroup.rotation.set(-0.04 + breathe * 0.02, -0.14, 0);
-    this.headGroup.rotation.set(0.03, 0.22, Math.sin(bobTime * 1.2) * 0.04);
+    // Expressive hero stance: breathing torso + glance toward passing express trains
+    this.torsoGroup.rotation.set(-0.04 + breathe * 0.025, -0.14 + sway * 0.04, sway * 0.02);
+    this.headGroup.rotation.set(0.03 + breathe * 0.015, 0.2 + trainGlance, Math.sin(bobTime * 1.15) * 0.045);
 
-    // Natural standing legs (hip forward +, knee backward -)
-    this.leftLegPivot.rotation.set(0.18, 0.08, -0.06);
-    this.leftKneePivot.rotation.set(-0.32, 0, 0);
-    this.rightLegPivot.rotation.set(-0.14, -0.08, 0.06);
+    // Balanced athletic stance with subtle knee bounce and foot tap
+    const tap = Math.max(0, Math.sin(bobTime * 3.1)) * 0.08;
+    this.leftLegPivot.rotation.set(0.18 + tap * 0.4, 0.09, -0.07);
+    this.leftKneePivot.rotation.set(-0.32 - tap * 0.6, 0, 0);
+    this.rightLegPivot.rotation.set(-0.14, -0.09, 0.07);
     this.rightKneePivot.rotation.set(-0.18, 0, 0);
 
     // Natural bent elbows (+ bends forearm forward)
-    this.leftArmPivot.rotation.set(-0.18, 0, -0.22);
-    this.leftElbowPivot.rotation.set(0.65, 0, 0);
-    this.rightArmPivot.rotation.set(0.32 + breathe * 0.06, 0, 0.24);
+    this.leftArmPivot.rotation.set(-0.16 - sway * 0.04, 0, -0.24);
+    this.leftElbowPivot.rotation.set(0.68, 0, 0);
+    this.rightArmPivot.rotation.set(0.34 + breathe * 0.07, 0, 0.26);
     this.rightElbowPivot.rotation.set(0.95, 0, 0);
 
     // Outfit-specific idle personalities on Lobby & Showcase
@@ -807,14 +852,14 @@ export class Player {
       this.rightElbowPivot.rotation.set(1.1, 0, 0);
     } else if (this.idleStyle === 'cool') {
       this.torsoGroup.rotation.set(-0.06, -0.22, 0.04);
-      this.headGroup.rotation.set(0.04, 0.26, -0.05);
+      this.headGroup.rotation.set(0.04, 0.26 + trainGlance * 0.5, -0.05);
       this.leftArmPivot.rotation.set(0.38, 0.32, -0.14);
       this.leftElbowPivot.rotation.set(1.35, 0, 0);
       this.rightArmPivot.rotation.set(0.38, -0.32, 0.14);
       this.rightElbowPivot.rotation.set(1.35, 0, 0);
     } else if (this.idleStyle === 'royal') {
       this.torsoGroup.rotation.set(0.04, -0.12, 0);
-      this.headGroup.rotation.set(-0.04, 0.15, 0);
+      this.headGroup.rotation.set(-0.04, 0.15 + trainGlance * 0.4, 0);
       this.leftArmPivot.rotation.set(-0.22, 0, -0.45);
       this.leftElbowPivot.rotation.set(0.45, 0, 0);
       this.rightArmPivot.rotation.set(0.65 + breathe * 0.08, 0, 0.38);
@@ -978,6 +1023,8 @@ export class Player {
     this.jetpackBlend = 0;
     this.startTurnTimer = withIntroTurn ? 0.45 : 0;
     this.hiddenByCamera = false;
+    this.animManager?.reset();
+    this.hoverboardGroup.rotation.set(0, 0, 0);
 
     this.root.position.set(0, 0, 0);
     this.visual.visible = true;
@@ -1204,10 +1251,10 @@ export class Player {
     const baseShadowOpacity = this.shadowBlob.material.map ? 0.88 : 0.42;
     this.shadowBlob.material.opacity = Math.max(0.14, baseShadowOpacity - airGap * 0.11);
 
-    this._animateCharacter(dt, speed, powerState);
+    this._animateCharacter(dt, speed, powerState, callbacks);
   }
 
-  _animateCharacter(dt, speed, powerState) {
+  _animateCharacter(dt, speed, powerState, callbacks = {}) {
     if (this.hiddenByCamera) {
       this.visual.visible = false;
     } else if (powerState.invincible) {
@@ -1296,26 +1343,7 @@ export class Player {
     if (powerState.jetpack) {
       this.visual.position.y = this.y;
       this.visual.rotation.set(-0.42, introYaw, targetTilt * 1.3);
-      // 4.5. Elevated Rail Grind Surf Balance Stance
-    if (powerState.isGrinding && !powerState.hoverboard) {
-      this.visual.position.y = this.y + 0.04;
-      this.visual.rotation.set(0, introYaw, targetTilt * 1.5 + wobble);
-      this.bodyRig.rotation.y = damp(this.bodyRig.rotation.y, 0.72, 20, dt);
-
-      this.torsoGroup.rotation.set(-0.18, -0.2, 0.08);
-      this.headGroup.rotation.set(0.08, -0.68, 0);
-      this.leftLegPivot.rotation.set(0.32, 0, -0.08);
-      this.leftKneePivot.rotation.set(-0.56, 0, 0);
-      this.rightLegPivot.rotation.set(-0.28, 0, 0.08);
-      this.rightKneePivot.rotation.set(-0.46, 0, 0);
-      this.leftArmPivot.rotation.set(-0.08, 0, -1.05);
-      this.leftElbowPivot.rotation.set(0.32, 0, 0);
-      this.rightArmPivot.rotation.set(0.08, 0, 1.05);
-      this.rightElbowPivot.rotation.set(0.32, 0, 0);
-      return;
-    }
-
-    this.bodyRig.rotation.y = damp(this.bodyRig.rotation.y, 0, 18, dt);
+      this.bodyRig.rotation.y = damp(this.bodyRig.rotation.y, 0, 18, dt);
 
       this.torsoGroup.rotation.set(-0.22, 0, 0);
       this.headGroup.rotation.set(0.34, 0, 0);
@@ -1330,8 +1358,33 @@ export class Player {
       return;
     }
 
-    // 4. Hoverboard Surf Stance
+    // 4. Hoverboard Surf & Trick Stances
     if (powerState.hoverboard) {
+      if (this.animManager && this.animManager.trickTimer > 0) {
+        this.animManager.step(dt, { hoverboard: true, velocityY: this.velocityY });
+        const p = this.animManager.pose;
+        this.hoverboardGroup.rotation.set(0, p.boardSpinY, p.boardSpinZ);
+        this.visual.position.y = this.y + 0.14 + p.yOffset;
+        this.visual.rotation.set(0, introYaw, targetTilt * 1.4 + wobble);
+        this.bodyRig.rotation.y = damp(this.bodyRig.rotation.y, 0.48, 18, dt);
+        this.torsoGroup.rotation.set(p.torsoX, p.torsoY, 0);
+        this.headGroup.rotation.set(p.headX, p.headY, 0);
+        this.leftLegPivot.rotation.set(p.leftLegX, 0, -0.06);
+        this.leftKneePivot.rotation.set(p.leftKneeX, 0, 0);
+        this.rightLegPivot.rotation.set(p.rightLegX, 0, 0.06);
+        this.rightKneePivot.rotation.set(p.rightKneeX, 0, 0);
+        this.leftArmPivot.rotation.set(p.leftArmX, 0, p.leftArmZ);
+        this.leftElbowPivot.rotation.set(p.leftElbowX, 0, 0);
+        this.rightArmPivot.rotation.set(p.rightArmX, 0, p.rightArmZ);
+        this.rightElbowPivot.rotation.set(p.rightElbowX, 0, 0);
+        return;
+      }
+
+      this.hoverboardGroup.rotation.set(
+        0,
+        damp(this.hoverboardGroup.rotation.y, 0, 18, dt),
+        damp(this.hoverboardGroup.rotation.z, 0, 18, dt)
+      );
       this.visual.position.y = this.y + 0.14 + Math.sin(performance.now() * 0.01) * 0.03;
       this.visual.rotation.set(0, introYaw, targetTilt * 1.4 + wobble);
       this.bodyRig.rotation.y = damp(this.bodyRig.rotation.y, 0.48, 18, dt);
@@ -1348,6 +1401,7 @@ export class Player {
       this.rightElbowPivot.rotation.set(0.45, 0, 0);
       return;
     }
+    this.hoverboardGroup.rotation.set(0, 0, 0);
 
     // 4.5. Elevated Rail Grind Surf Balance Stance
     if (powerState.isGrinding && !powerState.hoverboard) {
@@ -1371,9 +1425,29 @@ export class Player {
     this.bodyRig.rotation.y = damp(this.bodyRig.rotation.y, 0, 18, dt);
     this.visual.rotation.set(0, introYaw, targetTilt + wobble);
 
-    // 5. Airborne Jump Pose
+    // 5. Airborne Jump & Falling Pose
     if (!this.isGrounded) {
       this.visual.position.y = this.y;
+      if (this.velocityY < -3.2 && this.animManager) {
+        this.animManager.step(dt, {
+          isGrounded: false,
+          velocityY: this.velocityY,
+          runTime: powerState.runTime || 0,
+        });
+        const p = this.animManager.pose;
+        this.torsoGroup.rotation.set(p.torsoX, p.torsoY, 0);
+        this.headGroup.rotation.set(p.headX, 0, 0);
+        this.leftLegPivot.rotation.set(p.leftLegX, 0, 0);
+        this.leftKneePivot.rotation.set(p.leftKneeX, 0, 0);
+        this.rightLegPivot.rotation.set(p.rightLegX, 0, 0);
+        this.rightKneePivot.rotation.set(p.rightKneeX, 0, 0);
+        this.leftArmPivot.rotation.set(p.leftArmX, 0, p.leftArmZ);
+        this.leftElbowPivot.rotation.set(p.leftElbowX, 0, 0);
+        this.rightArmPivot.rotation.set(p.rightArmX, 0, p.rightArmZ);
+        this.rightElbowPivot.rotation.set(p.rightElbowX, 0, 0);
+        return;
+      }
+
       const rising = this.velocityY > 0;
       const targetTorsoX = rising ? -0.16 : -0.26;
       this.torsoGroup.rotation.set(damp(this.torsoGroup.rotation.x, targetTorsoX, 16, dt), 0, 0);
@@ -1392,26 +1466,33 @@ export class Player {
       return;
     }
 
-    // 6. Ground Running Cycle (forward lean -, legs swing +, knees bend -, elbows bend +!)
-    this.runCycle += dt * (speed * 0.68);
-    const swing = Math.sin(this.runCycle) * 0.92;
-    const bounce = Math.abs(Math.cos(this.runCycle)) * 0.08;
-    this.visual.position.y = this.y + bounce;
-
-    this.torsoGroup.rotation.set(-0.20, -swing * 0.16, 0);
-    this.headGroup.rotation.set(0.16, swing * 0.12, 0);
-
-    // Legs: when leg swings backward (swing < 0), knee folds naturally backward (negative!)
-    this.leftLegPivot.rotation.set(swing, 0, 0);
-    this.leftKneePivot.rotation.set(-0.22 - Math.max(0, -swing) * 1.12, 0, 0);
-    this.rightLegPivot.rotation.set(-swing, 0, 0);
-    this.rightKneePivot.rotation.set(-0.22 - Math.max(0, swing) * 1.12, 0, 0);
-
-    // Arms: pump opposite legs with forward-bent elbows (+)
-    this.leftArmPivot.rotation.set(-swing * 0.88, 0, -0.16);
-    this.leftElbowPivot.rotation.set(0.92 + Math.max(0, -swing) * 0.45, 0, 0);
-    this.rightArmPivot.rotation.set(swing * 0.88, 0, 0.16);
-    this.rightElbowPivot.rotation.set(0.92 + Math.max(0, swing) * 0.45, 0, 0);
+    // 6. Ground Running Cycle synced with CharacterAnimationManager footsteps & reactions
+    if (this.animManager) {
+      this.animManager.step(
+        dt,
+        {
+          speed,
+          isGrounded: true,
+          onTrainRoof: Boolean(powerState.onTrainRoof),
+          runTime: powerState.runTime || 0,
+        },
+        callbacks?.onFootstep
+      );
+      this.runCycle = this.animManager.runCycle;
+      const p = this.animManager.pose;
+      this.visual.position.y = damp(this.visual.position.y, this.y + p.yOffset, 28, dt);
+      this.torsoGroup.rotation.set(p.torsoX, p.torsoY, p.torsoZ);
+      this.headGroup.rotation.set(p.headX, p.headY, 0);
+      this.leftLegPivot.rotation.set(p.leftLegX, 0, 0);
+      this.leftKneePivot.rotation.set(p.leftKneeX, 0, 0);
+      this.rightLegPivot.rotation.set(p.rightLegX, 0, 0);
+      this.rightKneePivot.rotation.set(p.rightKneeX, 0, 0);
+      this.leftArmPivot.rotation.set(p.leftArmX, 0, p.leftArmZ);
+      this.leftElbowPivot.rotation.set(p.leftElbowX, 0, 0);
+      this.rightArmPivot.rotation.set(p.rightArmX, 0, p.rightArmZ);
+      this.rightElbowPivot.rotation.set(p.rightElbowX, 0, 0);
+      return;
+    }
   }
 
   getHitbox() {
@@ -1583,8 +1664,9 @@ export class InspectorChaser {
   }
 
   poseLobby(bobTime) {
-    this.root.position.set(-1.55, 0, -5.2);
-    this.root.rotation.set(0, -0.25, 0);
+    // Keep inspector monitoring from the background platform so center stage stays clean
+    this.root.position.set(-2.1, 0, -7.8);
+    this.root.rotation.set(0, -0.22, 0);
     this.shadowBlob.position.y = 0.024;
     this.dogShadowBlob.position.y = 0.024;
     this.inspectorGroup.position.y = Math.abs(Math.sin(bobTime * 2)) * 0.02;

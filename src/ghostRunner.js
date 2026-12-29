@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { applyHorizonCurve } from './textures.js';
+import { computeGhostSplit } from './gameplay/trackRules.js';
 
 const GHOST_STORAGE_KEY = 'metro-dash-3d-ghost-v1';
 const SAMPLE_INTERVAL = 0.1; // 10 Hz
@@ -17,6 +18,7 @@ export class GhostRunner {
     this.recordedFrames = [];
     this.sampleTimer = 0;
     this.enabled = true;
+    this.lastDeltaMeters = null;
 
     this._buildGhostMesh();
   }
@@ -109,11 +111,16 @@ export class GhostRunner {
   startRun() {
     this.recordedFrames = [];
     this.sampleTimer = 0;
+    this.lastDeltaMeters = null;
     this.root.visible = Boolean(this.enabled && this.bestFrames);
   }
 
   hide() {
     this.root.visible = false;
+  }
+
+  getDeltaMeters() {
+    return this.enabled && this.bestFrames ? this.lastDeltaMeters : null;
   }
 
   /**
@@ -133,45 +140,31 @@ export class GhostRunner {
       ]);
     }
 
-    // 2. Playback saved Personal Best ghost
+    // 2. Playback saved Personal Best ghost + compute distance delta
     if (!this.enabled || !this.bestFrames || this.bestFrames.length < 2) {
+      this.lastDeltaMeters = null;
       this.root.visible = false;
       return;
     }
 
-    const t10 = runTime * 10;
-    const frames = this.bestFrames;
-    const lastIdx = frames.length - 1;
-    if (t10 >= frames[lastIdx][0]) {
+    const split = computeGhostSplit(this.bestFrames, runTime, playerDistance);
+    if (!split.hasGhost) {
+      this.lastDeltaMeters = null;
       this.root.visible = false;
       return;
     }
 
-    // O(1)-ish direct index lookup since samples are ~0.1s apart
-    let idx = Math.min(lastIdx - 1, Math.max(0, Math.floor(t10)));
-    while (idx > 0 && frames[idx][0] > t10) idx--;
-    while (idx < lastIdx - 1 && frames[idx + 1][0] < t10) idx++;
+    this.lastDeltaMeters = split.deltaMeters;
 
-    const a = frames[idx];
-    const b = frames[idx + 1];
-    const span = Math.max(0.001, b[0] - a[0]);
-    const alpha = THREE.MathUtils.clamp((t10 - a[0]) / span, 0, 1);
-
-    const ghostDist = THREE.MathUtils.lerp(a[1], b[1], alpha) * 0.1;
-    const ghostX = THREE.MathUtils.lerp(a[2], b[2], alpha) * 0.01;
-    const ghostY = THREE.MathUtils.lerp(a[3], b[3], alpha) * 0.01;
-    const rolling = alpha < 0.5 ? a[4] === 1 : b[4] === 1;
-
-    // Position relative to player along track (-Z ahead, +Z behind)
-    const relZ = -(ghostDist - playerDistance);
-    if (relZ > 10 || relZ < -115) {
+    if (!split.withinTrackWindow || split.ghostFinished) {
       this.root.visible = false;
       return;
     }
 
+    const relZ = -(split.ghostDistance - playerDistance);
     this.root.visible = true;
-    this.root.position.set(ghostX, ghostY, relZ);
-    this.visual.scale.set(1, rolling ? 0.52 : 1, 1);
+    this.root.position.set(split.ghostX, split.ghostY, relZ);
+    this.visual.scale.set(1, split.rolling ? 0.52 : 1, 1);
 
     const stride = Math.sin(runTime * 14) * 0.65;
     this.legL.rotation.x = stride;

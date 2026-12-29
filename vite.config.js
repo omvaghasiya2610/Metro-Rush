@@ -6,6 +6,12 @@ export default defineConfig({
     host: true,
     port: 5173,
     strictPort: false,
+    proxy: {
+      '/api': {
+        target: process.env.METRO_API_URL || 'http://127.0.0.1:8787',
+        changeOrigin: true,
+      },
+    },
   },
   preview: {
     host: true,
@@ -13,5 +19,12 @@ export default defineConfig({
   },
   build: {
     target: 'esnext',
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          three: ['three'],
+        },
+      },
+    },
   },
 });

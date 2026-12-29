@@ -14,102 +14,46 @@ import {
   generateMissionSet,
   getNextWordHunt,
   getTodayDateKey,
+  getWeekStartKey,
   resolveCharacterAppearance,
 } from './catalog.js';
+import {
+  ACHIEVEMENTS_CATALOG,
+  ACHIEVEMENT_CATEGORIES,
+  advanceDailyChallenge,
+  applyXpGain,
+  calculateVerifiedRunXp,
+  claimDailyChallenge,
+  ensureProgressionState,
+  evaluateAchievements,
+  getLevelProgress,
+  getPlayerProfileSummary,
+  recordRewardHistory,
+} from './progression/progressionEngine.js';
+import { ProgressionSyncManager, mergeProgressionSaves } from './progression/syncManager.js';
+import { OnlineServicesClient } from './api/onlineClient.js';
 import { POWERUP_CONFIG } from './powerUpManager.js';
-
-const STORAGE_KEY = 'metro-dash-3d-save-v2';
-const LEGACY_KEY = 'metro-dash-3d-save-v1';
-
-let _supportsDisplayTransition;
-function canTransitionDisplay() {
-  if (_supportsDisplayTransition !== undefined) return _supportsDisplayTransition;
-  if (!window.CSS?.supports?.('transition-behavior', 'allow-discrete') || !document.body) {
-    return false;
-  }
-  const probe = document.createElement('div');
-  probe.style.cssText = 'transition: display 1s allow-discrete !important; display: block;';
-  document.body.appendChild(probe);
-  getComputedStyle(probe).display;
-  probe.style.display = 'none';
-  _supportsDisplayTransition = getComputedStyle(probe).display === 'block';
-  probe.remove();
-  return _supportsDisplayTransition;
-}
-
-function supportsTopLayerExit() {
-  return Boolean(window.CSS?.supports?.('overlay', 'auto') && canTransitionDisplay());
-}
-
-async function closeTopLayer(dialog) {
-  if (!dialog?.open) return;
-  if (!supportsTopLayerExit()) {
-    dialog.setAttribute('data-closing', '');
-    const anims = dialog.getAnimations({ subtree: true });
-    if (anims.length > 0) {
-      await Promise.race([
-        Promise.allSettled(anims.map((a) => a.finished)),
-        new Promise((r) => setTimeout(r, 450)),
-      ]);
-    }
-    if (!dialog.hasAttribute('data-closing')) return;
-    dialog.removeAttribute('data-closing');
-  }
-  if (dialog.open) dialog.close();
-}
-
-function createDefaultSave() {
-  const todayKey = getTodayDateKey();
-  return {
-    highScore: 0,
-    totalCoins: 1200,
-    keys: 12,
-    hoverboards: 4,
-    headstarts: 1,
-    scoreBoosters: 1,
-    baseMultiplier: 1,
-    missionTier: 1,
-    missions: generateMissionSet(1),
-    upgrades: {
-      magnet: 1,
-      jetpack: 1,
-      sneakers: 1,
-      multiplier: 1,
-    },
-    ownedBoards: ['starboard'],
-    equippedBoard: 'starboard',
-    unlockedBoardPowers: {},
-    ownedCharacters: ['jake'],
-    equippedCharacter: 'jake',
-    characterTokens: {},
-    unlockedOutfits: { jake: ['default'] },
-    equippedOutfits: { jake: 'default' },
-    unlockedStickers: [],
-    claimedAlbums: [],
-    claimedSeasonTiers: [],
-    claimedCommunity: [],
-    seasonXp: 0,
-    activeCity: 'neon_metro',
-    activeRunMode: 'classic',
-    modeBestScores: {},
-    stats: {
-      totalDistance: 0,
-      bestDistance: 0,
-      lifetimeCoins: 0,
-      boardsUsed: 0,
-      boxesOpened: 0,
-    },
-    claimedEvents: [],
-    daily: generateDailyEvents(todayKey),
-    lastDailyClaimAt: 0,
-    welcomeBonusClaimed: false,
-    ghostEnabled: false,
-    ghostOptIn: false,
-    reducedScreenFx: false,
-    leftHandedHud: false,
-    muted: false,
-  };
-}
+import {
+  STORAGE_KEY,
+  createDefaultSave,
+  escapeHtml,
+  loadSaveFromStorage,
+  persistSaveToStorage,
+  sanitizeSaveData,
+} from './ui/saveStore.js';
+import {
+  attachTabKeyboard,
+  closeDialogSmoothly as closeTopLayer,
+  createConfirmController,
+  installDialogOutsideDismissFallback,
+} from './ui/components.js';
+import { applyLanguage, t } from './ui/i18n.js';
+import {
+  TIME_PRESETS,
+  VALID_TIME_MODES,
+  VALID_WEATHER_MODES,
+  WEATHER_PRESETS,
+} from './env/environmentConfigs.js';
 
 /**
  * Generates an inline SVG thumbnail for a Hoverboard matching its real 3D livery.
@@ -133,7 +77,7 @@ function renderBoardThumbSvg(b) {
  */
 function renderCharacterThumbSvg(c) {
   return `<svg class="board-svg" viewBox="0 0 64 56" aria-hidden="true">
-    <circle cx="32" cy="30" r="21" fill="#ffffff" stroke="#cbd5e1" stroke-width="2"/>
+    <circle cx="32" cy="30" r="21" fill="#0d172e" stroke="rgba(0, 229, 255, 0.45)" stroke-width="2"/>
     <rect x="21" y="34" width="22" height="15" rx="6" fill="${c.jacketColor}"/>
     <rect x="21" y="38" width="22" height="4" fill="${c.trimColor}"/>
     <rect x="22" y="15" width="20" height="19" rx="7" fill="${c.skinColor}"/>
@@ -151,13 +95,36 @@ export class UIManager {
     this.audio = audio;
     this.handlers = handlers;
     this.save = this._loadSave();
-    this.audio.setMuted(this.save.muted);
+    this.audio.setMuted?.(this.save.muted);
+    this.audio.setMusicMuted?.(this.save.musicMuted);
+    this.audio.setSfxMuted?.(this.save.sfxMuted);
+    this.audio.setMusicVolume?.(this.save.musicVolume ?? 0.65);
+    this.audio.setSfxVolume?.(this.save.sfxVolume ?? 0.85);
 
     this.creditedRunCoins = 0;
+    this.creditedRunDistance = 0;
+    this.creditedRunXp = 0;
     this.lastRunDistDelta = 0;
+    this.runXpGained = 0;
+    this.runAchievements = [];
+    this.runCountedCompleted = false;
     this.meTab = 'boards';
     this.shopTab = 'offers';
+    this.shopSelectedKey = null;
+    this._shopFeedbackTimer = null;
+    this.missionTab = 'daily';
     this.eventTab = 'daily';
+    this.profileTab = 'stats';
+    this.profileAchFilter = 'all';
+    this.runMissionsCompletedCount = 0;
+    this.runToken = null;
+    this.authMode = 'login';
+    this.lbPeriod = 'global';
+    this.lbMode = 'all';
+    this.lbPage = 1;
+    this.pendingConflict = null;
+    this._cloudSnapshots = [];
+    this._notifiedDailyChallengeIds = new Set();
     this.previewBoardId = this.save.equippedBoard;
     this.previewCharId = this.save.equippedCharacter;
     this.armedHeadstart = false;
@@ -166,9 +133,28 @@ export class UIManager {
     this.lastRunStats = null;
     this.dailyDistanceToastShown = false;
     this.boardChallengeToastShown = false;
+    this._hudLast = {};
+    this._abortController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    this.onlineClient = new OnlineServicesClient();
+    this.syncManager = new ProgressionSyncManager({
+      getSave: () => this.save,
+      onlineClient: this.onlineClient,
+      applyMergedSave: (merged) => {
+        this.save = ensureProgressionState(merged);
+        for (const m of this.save.missions || []) {
+          if (m.completed) m._progCounted = true;
+        }
+        this._persistSave(false);
+        this.refreshAllMenus();
+        if (this.els.profileDialog?.open) this.openProfile(this.profileTab);
+      },
+      onStatusChange: () => this._renderProfileSyncBadge?.(),
+    });
 
     this.els = {
       topBar: document.getElementById('top-bar'),
+      btnTopLevel: document.getElementById('btn-top-level'),
+      topLevel: document.getElementById('top-level'),
       topKeys: document.getElementById('top-keys'),
       topCoins: document.getElementById('top-coins'),
       topBoards: document.getElementById('top-boards'),
@@ -182,6 +168,9 @@ export class UIManager {
       homeEquippedBoard: document.getElementById('home-equipped-board'),
       homeRewardBubble: document.getElementById('home-reward-bubble'),
       dailyGiftStatus: document.getElementById('daily-gift-status'),
+      btnHomeDailyChallenge: document.getElementById('btn-home-daily-challenge'),
+      dailyChallengeStatus: document.getElementById('daily-challenge-status'),
+      badgeDailyChallenge: document.getElementById('badge-daily-challenge'),
       badgeSideMissions: document.getElementById('badge-side-missions'),
       badgeSideEvents: document.getElementById('badge-side-events'),
       badgeNavMissions: document.getElementById('badge-nav-missions'),
@@ -206,11 +195,13 @@ export class UIManager {
       navMe: document.getElementById('nav-me'),
       navShop: document.getElementById('nav-shop'),
       navEvents: document.getElementById('nav-events'),
+      navProfile: document.getElementById('nav-profile'),
 
       meScreen: document.getElementById('me-screen'),
       meStageArea: document.getElementById('me-stage-area'),
       meShowcaseTitle: document.getElementById('me-showcase-title'),
       btnMeCamera: document.getElementById('btn-me-camera'),
+      btnMeRotate: document.getElementById('btn-me-rotate'),
       meRotateHint: document.getElementById('me-rotate-hint'),
       meBoardAbilities: document.getElementById('me-board-abilities'),
       btnMePrimary: document.getElementById('btn-me-primary'),
@@ -228,6 +219,7 @@ export class UIManager {
       hudBoards: document.getElementById('hud-boards'),
       hudWordPill: document.getElementById('hud-word-pill'),
       hudModePill: document.getElementById('hud-mode-pill'),
+      hudGhostPill: document.getElementById('hud-ghost-pill'),
       hudPowerUps: document.getElementById('hud-powerups'),
       photoOverlay: document.getElementById('photo-overlay'),
       btnPhotoSnap: document.getElementById('btn-photo-snap'),
@@ -241,6 +233,7 @@ export class UIManager {
       btnPause: document.getElementById('btn-pause'),
       btnHudMute: document.getElementById('btn-hud-mute'),
       btnHudCamera: document.getElementById('btn-hud-camera'),
+      hudFpsPill: document.getElementById('hud-fps-pill'),
       btnHudBoard: document.getElementById('btn-hud-board'),
       btnHudFocus: document.getElementById('btn-hud-focus'),
       hudFocusBar: document.getElementById('hud-focus-bar'),
@@ -256,10 +249,23 @@ export class UIManager {
       shopCoins: document.getElementById('shop-coins'),
       shopBoards: document.getElementById('shop-boards'),
       shopTabButtons: [...document.querySelectorAll('.shop-tab-btn')],
+      shopFilterSelect: document.getElementById('shop-filter-select'),
+      shopSearchInput: document.getElementById('shop-search-input'),
+      shopFeedback: document.getElementById('shop-feedback'),
+      shopPreviewCard: document.getElementById('shop-preview-card'),
       shopBody: document.getElementById('shop-body'),
+
+      confirmDialog: document.getElementById('confirm-dialog'),
+      confirmPreview: document.getElementById('confirm-preview'),
+      confirmTitle: document.getElementById('confirm-title'),
+      confirmDesc: document.getElementById('confirm-desc'),
+      confirmCostPill: document.getElementById('confirm-cost-pill'),
+      btnConfirmYes: document.getElementById('btn-confirm-yes'),
+      btnConfirmNo: document.getElementById('btn-confirm-no'),
 
       missionsDialog: document.getElementById('missions-dialog'),
       missionsMultVal: document.getElementById('missions-mult-val'),
+      missionTabButtons: [...document.querySelectorAll('.mission-tab-btn')],
       missionsList: document.getElementById('missions-list'),
 
       eventsDialog: document.getElementById('events-dialog'),
@@ -267,10 +273,22 @@ export class UIManager {
       eventsList: document.getElementById('events-list'),
 
       settingsDialog: document.getElementById('settings-dialog'),
+      settingsQualitySelect: document.getElementById('settings-quality-select'),
+      btnSettingsFps: document.getElementById('btn-settings-fps'),
+      btnSettingsFullscreen: document.getElementById('btn-settings-fullscreen'),
       btnSettingsMute: document.getElementById('btn-settings-mute'),
+      btnSettingsMusicMute: document.getElementById('btn-settings-music-mute'),
+      settingsMusicVolume: document.getElementById('settings-music-volume'),
+      settingsMusicVal: document.getElementById('settings-music-val'),
+      btnSettingsSfxMute: document.getElementById('btn-settings-sfx-mute'),
+      settingsSfxVolume: document.getElementById('settings-sfx-volume'),
+      settingsSfxVal: document.getElementById('settings-sfx-val'),
       btnSettingsGhost: document.getElementById('btn-settings-ghost'),
+      settingsSwipeSelect: document.getElementById('settings-swipe-select'),
       btnSettingsReducedFx: document.getElementById('btn-settings-reduced-fx'),
       btnSettingsHandedness: document.getElementById('btn-settings-handedness'),
+      btnSettingsControlsGuide: document.getElementById('btn-settings-controls-guide'),
+      settingsLangSelect: document.getElementById('settings-lang-select'),
       btnOpenBackup: document.getElementById('btn-open-backup'),
       btnResetSave: document.getElementById('btn-reset-save'),
 
@@ -286,14 +304,79 @@ export class UIManager {
       rewardTitle: document.getElementById('reward-title'),
       rewardDesc: document.getElementById('reward-desc'),
 
+      profileDialog: document.getElementById('profile-dialog'),
+      profileAvatar: document.getElementById('profile-avatar'),
+      btnProfileAvatarToggle: document.getElementById('btn-profile-avatar-toggle'),
+      profileAvatarPicker: document.getElementById('profile-avatar-picker'),
+      profileName: document.getElementById('profile-name'),
+      profileUsernameInput: document.getElementById('profile-username-input'),
+      btnProfileSaveName: document.getElementById('btn-profile-save-name'),
+      profileFavRunner: document.getElementById('profile-fav-runner'),
+      profileLevelPill: document.getElementById('profile-level-pill'),
+      profileXpLabel: document.getElementById('profile-xp-label'),
+      profileXpBar: document.getElementById('profile-xp-bar'),
+      profileTabButtons: [...document.querySelectorAll('.profile-tab-btn')],
+      profileAchCountPill: document.getElementById('profile-ach-count-pill'),
+      profilePanelStats: document.getElementById('profile-panel-stats'),
+      profilePanelAchievements: document.getElementById('profile-panel-achievements'),
+      profilePanelHistory: document.getElementById('profile-panel-history'),
+      profilePanelCloud: document.getElementById('profile-panel-cloud'),
+      profileStatsGrid: document.getElementById('profile-stats-grid'),
+      profileSyncStatus: document.getElementById('profile-sync-status'),
+      btnProfileSync: document.getElementById('btn-profile-sync'),
+      profileAchFilters: document.getElementById('profile-ach-filters'),
+      profileAchievementsList: document.getElementById('profile-achievements-list'),
+      profileHistoryList: document.getElementById('profile-history-list'),
+      cloudConnStatus: document.getElementById('cloud-conn-status'),
+      btnOpenLeaderboardFromProfile: document.getElementById('btn-open-leaderboard-from-profile'),
+      authLoggedOutView: document.getElementById('auth-logged-out-view'),
+      authLoggedInView: document.getElementById('auth-logged-in-view'),
+      btnAuthModeLogin: document.getElementById('btn-auth-mode-login'),
+      btnAuthModeRegister: document.getElementById('btn-auth-mode-register'),
+      authUsernameInput: document.getElementById('auth-username-input'),
+      authEmailInput: document.getElementById('auth-email-input'),
+      authPasswordInput: document.getElementById('auth-password-input'),
+      btnAuthSubmit: document.getElementById('btn-auth-submit'),
+      authFeedback: document.getElementById('auth-feedback'),
+      cloudAccountIdentity: document.getElementById('cloud-account-identity'),
+      cloudSaveVersionPill: document.getElementById('cloud-save-version-pill'),
+      cloudAccountSub: document.getElementById('cloud-account-sub'),
+      btnCloudSave: document.getElementById('btn-cloud-save'),
+      btnCloudRestore: document.getElementById('btn-cloud-restore'),
+      btnCloudSyncNow: document.getElementById('btn-cloud-sync-now'),
+      btnAuthLogout: document.getElementById('btn-auth-logout'),
+      cloudConflictBox: document.getElementById('cloud-conflict-box'),
+      cloudConflictMsg: document.getElementById('cloud-conflict-msg'),
+      btnConflictMerge: document.getElementById('btn-conflict-merge'),
+      btnConflictPull: document.getElementById('btn-conflict-pull'),
+      cloudSnapshotsList: document.getElementById('cloud-snapshots-list'),
+      btnProfileAlbums: document.getElementById('btn-profile-albums'),
+      btnProfileBackup: document.getElementById('btn-profile-backup'),
+
+      leaderboardDialog: document.getElementById('leaderboard-dialog'),
+      btnHomeLeaderboard: document.getElementById('btn-home-leaderboard'),
+      btnGoLeaderboard: document.getElementById('btn-go-leaderboard'),
+      lbPeriodButtons: [...document.querySelectorAll('.lb-period-btn')],
+      lbModeSelect: document.getElementById('lb-mode-select'),
+      lbPersonalRank: document.getElementById('lb-personal-rank'),
+      lbPersonalSub: document.getElementById('lb-personal-sub'),
+      btnLbOpenAccount: document.getElementById('btn-lb-open-account'),
+      lbList: document.getElementById('lb-list'),
+      btnLbPrev: document.getElementById('btn-lb-prev'),
+      lbPageLabel: document.getElementById('lb-page-label'),
+      btnLbNext: document.getElementById('btn-lb-next'),
+
       pauseDialog: document.getElementById('pause-dialog'),
       btnResume: document.getElementById('btn-resume'),
       btnPausePhoto: document.getElementById('btn-pause-photo'),
+      btnPauseControls: document.getElementById('btn-pause-controls'),
       btnPauseRestart: document.getElementById('btn-pause-restart'),
       btnPauseMenu: document.getElementById('btn-pause-menu'),
+      controlsDialog: document.getElementById('controls-dialog'),
 
       gameoverDialog: document.getElementById('gameover-dialog'),
       gameoverTitle: document.getElementById('gameover-title'),
+      goPbLine: document.getElementById('go-pb-line'),
       newBestBadge: document.getElementById('new-best-badge'),
       goHighlightWrap: document.getElementById('go-highlight-wrap'),
       goHighlightImg: document.getElementById('go-highlight-img'),
@@ -301,6 +384,9 @@ export class UIManager {
       goScore: document.getElementById('go-score'),
       goCoins: document.getElementById('go-coins'),
       goDistance: document.getElementById('go-distance'),
+      goXp: document.getElementById('go-xp'),
+      goAchievementsWrap: document.getElementById('go-achievements-wrap'),
+      goAchievementsList: document.getElementById('go-achievements-list'),
       revivePanel: document.getElementById('revive-panel'),
       reviveRingProgress: document.getElementById('revive-ring-progress'),
       reviveCountdownNum: document.getElementById('revive-countdown-num'),
@@ -321,86 +407,27 @@ export class UIManager {
     this.powerUpCards = new Map();
 
     this._bindEvents();
+    this._setupProfileControls();
+    this._setupOnlineAndLeaderboardControls();
     this._setupDialogFallback();
     this.refreshAllMenus();
     this._syncMuteButtons();
+    this._initOnlineSession();
   }
 
   _loadSave() {
-    const base = createDefaultSave();
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem(LEGACY_KEY);
-      if (!raw) return base;
-      const p = JSON.parse(raw);
-      return {
-        ...base,
-        highScore: Math.max(0, Number(p.highScore) || 0),
-        totalCoins: Math.max(0, Number(p.totalCoins ?? base.totalCoins)),
-        keys: Math.max(0, Number(p.keys ?? base.keys)),
-        hoverboards: Math.max(0, Number(p.hoverboards ?? base.hoverboards)),
-        headstarts: Math.max(0, Number(p.headstarts ?? base.headstarts)),
-        scoreBoosters: Math.max(0, Number(p.scoreBoosters ?? base.scoreBoosters)),
-        baseMultiplier: Math.min(30, Math.max(1, Number(p.baseMultiplier) || 1)),
-        missionTier: Math.max(1, Number(p.missionTier) || 1),
-        missions: Array.isArray(p.missions) && p.missions.length === 3 ? p.missions : base.missions,
-        upgrades: {
-          magnet: Math.min(5, Math.max(1, Number(p.upgrades?.magnet) || 1)),
-          jetpack: Math.min(5, Math.max(1, Number(p.upgrades?.jetpack) || 1)),
-          sneakers: Math.min(5, Math.max(1, Number(p.upgrades?.sneakers) || 1)),
-          multiplier: Math.min(5, Math.max(1, Number(p.upgrades?.multiplier) || 1)),
-        },
-        ownedBoards: Array.isArray(p.ownedBoards) && p.ownedBoards.length ? p.ownedBoards : ['starboard'],
-        equippedBoard: p.equippedBoard || 'starboard',
-        unlockedBoardPowers: p.unlockedBoardPowers || {},
-        ownedCharacters: Array.isArray(p.ownedCharacters) && p.ownedCharacters.length ? p.ownedCharacters : ['jake'],
-        equippedCharacter: p.equippedCharacter || 'jake',
-        characterTokens: p.characterTokens && typeof p.characterTokens === 'object' ? p.characterTokens : {},
-        unlockedOutfits:
-          p.unlockedOutfits && typeof p.unlockedOutfits === 'object'
-            ? p.unlockedOutfits
-            : { jake: ['default'] },
-        equippedOutfits:
-          p.equippedOutfits && typeof p.equippedOutfits === 'object'
-            ? p.equippedOutfits
-            : { jake: 'default' },
-        unlockedStickers: Array.isArray(p.unlockedStickers) ? p.unlockedStickers : [],
-        claimedAlbums: Array.isArray(p.claimedAlbums) ? p.claimedAlbums : [],
-        claimedSeasonTiers: Array.isArray(p.claimedSeasonTiers) ? p.claimedSeasonTiers : [],
-        claimedCommunity: Array.isArray(p.claimedCommunity) ? p.claimedCommunity : [],
-        seasonXp: Math.max(0, Number(p.seasonXp) || 0),
-        activeCity: p.activeCity || 'neon_metro',
-        activeRunMode: p.activeRunMode || 'classic',
-        modeBestScores: p.modeBestScores && typeof p.modeBestScores === 'object' ? p.modeBestScores : {},
-        stats: {
-          totalDistance: Number(p.stats?.totalDistance) || 0,
-          bestDistance: Number(p.stats?.bestDistance) || 0,
-          lifetimeCoins: Number(p.stats?.lifetimeCoins) || 0,
-          boardsUsed: Number(p.stats?.boardsUsed) || 0,
-          boxesOpened: Number(p.stats?.boxesOpened) || 0,
-        },
-        claimedEvents: Array.isArray(p.claimedEvents) ? p.claimedEvents : [],
-        daily:
-          p.daily && p.daily.dateKey === getTodayDateKey()
-            ? p.daily
-            : generateDailyEvents(getTodayDateKey()),
-        lastDailyClaimAt: Number(p.lastDailyClaimAt) || 0,
-        welcomeBonusClaimed: Boolean(p.welcomeBonusClaimed),
-        ghostOptIn: Boolean(p.ghostOptIn),
-        ghostEnabled: Boolean(p.ghostOptIn && p.ghostEnabled),
-        reducedScreenFx: Boolean(p.reducedScreenFx),
-        leftHandedHud: Boolean(p.leftHandedHud),
-        muted: Boolean(p.muted),
-      };
-    } catch {
-      return base;
+    const loaded = ensureProgressionState(loadSaveFromStorage());
+    for (const m of loaded.missions || []) {
+      if (m.completed) m._progCounted = true;
     }
+    return loaded;
   }
 
-  _persistSave() {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(this.save));
-    } catch {
-      // Ignore storage failures
+  _persistSave(enqueue = true) {
+    ensureProgressionState(this.save);
+    persistSaveToStorage(this.save);
+    if (enqueue && this.syncManager) {
+      this.syncManager.enqueueChange('save');
     }
   }
 
@@ -455,6 +482,13 @@ export class UIManager {
     return { cur: trophyPts, goal: album.goalCount };
   }
 
+  _recordRunAchievement(icon, name) {
+    if (!name) return;
+    if (!this.runAchievements) this.runAchievements = [];
+    if (this.runAchievements.some((a) => a.name === name)) return;
+    this.runAchievements.push({ icon: icon || '🏅', name });
+  }
+
   unlockSticker(stickerId) {
     if (!this.save.unlockedStickers) this.save.unlockedStickers = [];
     if (this.save.unlockedStickers.includes(stickerId)) return false;
@@ -462,15 +496,707 @@ export class UIManager {
     this._persistSave();
     const stk = COLLECTION_STICKERS.find((s) => s.id === stickerId);
     if (stk) {
+      this._recordRunAchievement(stk.icon, `Sticker: ${stk.name}`);
       this._showHudToast(`📒 Sticker Unlocked: ${stk.icon} ${stk.name}!`);
     }
     return true;
   }
 
-  grantSeasonXp(amount) {
-    const add = Math.max(0, Math.round(amount));
-    if (add <= 0) return;
-    this.save.seasonXp = (this.save.seasonXp || 0) + add;
+  grantSeasonXp(amount, source = 'run', dedupKey = null, opts = {}) {
+    const res = applyXpGain(this.save, amount, source, dedupKey);
+    if (res.addedXp > 0) {
+      this.runXpGained = (this.runXpGained || 0) + res.addedXp;
+    }
+    if (res.leveledUp) {
+      this._triggerLevelUpCelebration(res, {
+        inRun: Boolean(this.els.hud && !this.els.hud.hidden),
+        suppressModal: Boolean(opts.suppressModal),
+      });
+    }
+    return res;
+  }
+
+  _showToastBanner(text, variant = '') {
+    if (!this.els.hudToastRegion || this.isAnyDialogOpen()) return;
+    while (this.els.hudToastRegion.childElementCount >= 3) {
+      this.els.hudToastRegion.firstElementChild?.remove();
+    }
+    const toast = document.createElement('div');
+    toast.className = `hud-toast ${variant}`.trim();
+    toast.textContent = text;
+    this.els.hudToastRegion.appendChild(toast);
+    setTimeout(() => toast.remove(), 2500);
+  }
+
+  _triggerLevelUpCelebration(levelRes, { inRun = false, suppressModal = false } = {}) {
+    if (!levelRes?.leveledUp) return;
+    const lv = levelRes.nextLevel;
+    const cos = levelRes.unlockedCosmetics?.[0];
+    this._recordRunAchievement('⬆️', cos ? `Level ${lv} (+${cos.label})` : `Reached Level ${lv}!`);
+    this.audio.playAchievement?.() ?? this.audio.playReward();
+    const rewardSummary = levelRes.levelRewards
+      ?.map((r) => `+${r.coins} 🪙 +${r.keys} 🔑${r.cosmetic ? ` · ${r.cosmetic.label}` : ''}`)
+      .join(' | ');
+    if (inRun) {
+      this._showToastBanner(`⬆️ LEVEL UP! Level ${lv}${cos ? ` · Unlocked ${cos.label}!` : ''}`, 'is-levelup');
+    } else if (!suppressModal && !this.els.gameoverDialog?.open && !this.els.rewardDialog?.open) {
+      this._showReward(
+        '⬆️',
+        `Level ${lv} Reached!`,
+        rewardSummary || `You climbed from Level ${levelRes.prevLevel} to Level ${lv}!`
+      );
+    }
+  }
+
+  _evaluateAndNotifyAchievements({ inRun = false, suppressModal = false } = {}) {
+    const res = evaluateAchievements(this.save);
+    if (!res?.newlyUnlocked?.length) return res;
+    this.audio.playAchievement?.() ?? this.audio.playReward();
+    for (const ach of res.newlyUnlocked) {
+      const cosNote =
+        ach.cosmeticUnlocked && !ach.cosmeticUnlocked.alreadyOwned
+          ? ` · Unlocked ${ach.cosmeticUnlocked.label}!`
+          : '';
+      this._recordRunAchievement(ach.icon, `Achievement: ${ach.name}`);
+      if (inRun) {
+        this._showToastBanner(`🏅 Achievement Unlocked: ${ach.icon} ${ach.name}!${cosNote}`, 'is-achievement');
+      } else if (!suppressModal && !this.els.gameoverDialog?.open && !this.els.rewardDialog?.open) {
+        this._showReward(ach.icon, `Achievement: ${ach.name}`, `${ach.rewardText}${cosNote}`);
+      }
+    }
+    if (res.levelResult?.leveledUp) {
+      this._triggerLevelUpCelebration(res.levelResult, { inRun, suppressModal });
+    }
+    return res;
+  }
+
+  _syncMissionCompletionsDelta() {
+    let newlyDone = 0;
+    for (const m of this.save.missions || []) {
+      if (m.completed && !m._progCounted) {
+        m._progCounted = true;
+        newlyDone += 1;
+      }
+    }
+    if (newlyDone > 0) {
+      this.save.stats.missionsCompleted = (this.save.stats.missionsCompleted || 0) + newlyDone;
+      this.runMissionsCompletedCount = (this.runMissionsCompletedCount || 0) + newlyDone;
+      const doneDaily = advanceDailyChallenge(this.save, 'missions', newlyDone);
+      if (doneDaily && !this._notifiedDailyChallengeIds.has(doneDaily.id)) {
+        this._notifiedDailyChallengeIds.add(doneDaily.id);
+        this._showToastBanner(`${doneDaily.icon} ${doneDaily.title} Ready! Claim in Missions!`, 'is-achievement');
+      }
+      this._evaluateAndNotifyAchievements({ inRun: Boolean(this.els.hud && !this.els.hud.hidden) });
+    }
+  }
+
+  handleProgressionRunEvent(eventId, amount = 1) {
+    ensureProgressionState(this.save);
+    if (eventId === 'jumps') {
+      this.save.stats.jumps += amount;
+    } else if (eventId === 'rolls') {
+      this.save.stats.rolls += amount;
+    } else if (eventId === 'secretRoute') {
+      this.save.stats.secretRoutesEntered += amount;
+      this._recordRunAchievement('🌀', 'Secret Vault Explorer');
+    } else if (eventId === 'coins') {
+      const doneDaily = advanceDailyChallenge(this.save, 'coins', amount);
+      if (doneDaily && !this._notifiedDailyChallengeIds.has(doneDaily.id)) {
+        this._notifiedDailyChallengeIds.add(doneDaily.id);
+        this._showToastBanner(`${doneDaily.icon} ${doneDaily.title} Ready! Claim in Missions!`);
+      }
+    }
+    this._syncMissionCompletionsDelta();
+  }
+
+  recordNearMiss(combo = 1) {
+    ensureProgressionState(this.save);
+    const c = Math.max(1, Math.floor(Number(combo) || 1));
+    this.save.stats.nearMisses = (this.save.stats.nearMisses || 0) + 1;
+    this.save.stats.maxNearMissCombo = Math.max(this.save.stats.maxNearMissCombo || 0, c);
+    const doneDaily = advanceDailyChallenge(this.save, 'nearmiss', 1);
+    if (doneDaily && !this._notifiedDailyChallengeIds.has(doneDaily.id)) {
+      this._notifiedDailyChallengeIds.add(doneDaily.id);
+      this._showToastBanner(`${doneDaily.icon} ${doneDaily.title} Ready! Claim in Missions!`);
+    }
+    this._evaluateAndNotifyAchievements({ inRun: Boolean(this.els.hud && !this.els.hud.hidden) });
+  }
+
+  _setupProfileControls() {
+    const opt = this._abortController ? { signal: this._abortController.signal } : undefined;
+
+    const saveUsername = () => {
+      const raw = String(this.els.profileUsernameInput?.value || '').trim().slice(0, 22);
+      const nextName = raw || 'Metro Runner';
+      ensureProgressionState(this.save);
+      this.save.profile.username = nextName;
+      if (this.els.profileUsernameInput) this.els.profileUsernameInput.value = nextName;
+      if (this.els.profileName) this.els.profileName.textContent = nextName;
+      this.audio.playClick();
+      this._persistSave();
+      if (this.onlineClient?.isSignedIn?.()) {
+        this.onlineClient.updateProfile({ username: nextName }).catch(() => {});
+      }
+    };
+
+    this.els.btnProfileSaveName?.addEventListener('click', saveUsername, opt);
+    this.els.profileUsernameInput?.addEventListener(
+      'keydown',
+      (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          saveUsername();
+        }
+      },
+      opt
+    );
+
+    this.els.btnProfileAvatarToggle?.addEventListener(
+      'click',
+      () => {
+        if (!this.els.profileAvatarPicker) return;
+        this.audio.playClick();
+        const nextHidden = !this.els.profileAvatarPicker.hidden;
+        this.els.profileAvatarPicker.hidden = nextHidden;
+        this.els.btnProfileAvatarToggle.setAttribute('aria-expanded', String(!nextHidden));
+        if (!nextHidden) this._renderAvatarPicker();
+      },
+      opt
+    );
+
+    const switchProfileTab = (tab) => {
+      this.audio.playClick();
+      this.profileTab = tab || 'stats';
+      this._renderProfileTabs();
+    };
+    this.els.profileTabButtons?.forEach((btn) => {
+      btn.addEventListener('click', () => switchProfileTab(btn.dataset.profileTab), opt);
+    });
+    if (this.els.profileTabButtons?.length) {
+      this._setupTabKeyboard(this.els.profileTabButtons, (btn) => switchProfileTab(btn.dataset.profileTab));
+    }
+
+    this.els.btnProfileSync?.addEventListener(
+      'click',
+      async () => {
+        this.audio.playClick();
+        await this.syncManager?.syncNow?.();
+        this._renderProfileSyncBadge();
+      },
+      opt
+    );
+  }
+
+  _renderAvatarPicker() {
+    if (!this.els.profileAvatarPicker) return;
+    this.els.profileAvatarPicker.replaceChildren();
+    const owned = CHARACTERS.filter((c) => this.save.ownedCharacters?.includes(c.id));
+    for (const c of owned) {
+      const outfitId = this.save.equippedOutfits?.[c.id] || 'default';
+      const styled = resolveCharacterAppearance(c, outfitId);
+      const active = (this.save.profile?.avatarCharId || this.save.equippedCharacter) === c.id;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `profile-avatar-option ${active ? 'is-active' : ''}`;
+      btn.innerHTML = `<div style="inline-size:44px;block-size:38px;" aria-hidden="true">${renderCharacterThumbSvg(styled)}</div><span>${escapeHtml(c.name)}</span>`;
+      btn.addEventListener('click', () => {
+        this.audio.playClick();
+        ensureProgressionState(this.save);
+        this.save.profile.avatarCharId = c.id;
+        this._persistSave();
+        if (this.onlineClient?.isSignedIn?.()) {
+          this.onlineClient.updateProfile({ avatarCharId: c.id }).catch(() => {});
+        }
+        this.els.profileAvatarPicker.hidden = true;
+        this.els.btnProfileAvatarToggle?.setAttribute('aria-expanded', 'false');
+        this.openProfile(this.profileTab);
+      });
+      this.els.profileAvatarPicker.appendChild(btn);
+    }
+  }
+
+  _renderProfileSyncBadge() {
+    if (!this.els.profileSyncStatus || !this.syncManager) return;
+    const status = this.syncManager.getStatus();
+    if (!status.online) {
+      this.els.profileSyncStatus.textContent = `📴 Offline Mode · ${status.pendingCount} change(s) queued`;
+    } else if (status.pendingCount > 0) {
+      this.els.profileSyncStatus.textContent = `🔄 Online · ${status.pendingCount} update(s) ready to sync`;
+    } else {
+      const ts = status.lastSyncedAt ? new Date(status.lastSyncedAt).toLocaleTimeString() : 'Local Storage';
+      this.els.profileSyncStatus.textContent = `✅ Synced (${ts})`;
+    }
+  }
+
+  _renderProfileTabs() {
+    this.els.profileTabButtons?.forEach((btn) => {
+      btn.setAttribute('aria-selected', String((btn.dataset.profileTab || 'stats') === this.profileTab));
+    });
+    if (this.els.profilePanelStats) this.els.profilePanelStats.hidden = this.profileTab !== 'stats';
+    if (this.els.profilePanelAchievements) {
+      this.els.profilePanelAchievements.hidden = this.profileTab !== 'achievements';
+    }
+    if (this.els.profilePanelHistory) this.els.profilePanelHistory.hidden = this.profileTab !== 'history';
+    if (this.els.profilePanelCloud) this.els.profilePanelCloud.hidden = this.profileTab !== 'cloud';
+
+    if (this.profileTab === 'achievements') {
+      this._renderProfileAchievements();
+    } else if (this.profileTab === 'history') {
+      this._renderProfileHistory();
+    } else if (this.profileTab === 'cloud') {
+      this._renderCloudAccountView();
+    }
+  }
+
+  async _initOnlineSession() {
+    try {
+      const session = await this.onlineClient.restoreSession();
+      if (session.authenticated && session.user) {
+        await this.syncManager.syncNow().catch(() => {});
+        if (this.els.profileDialog?.open && this.profileTab === 'cloud') {
+          this._renderCloudAccountView();
+        }
+      }
+    } catch {
+      // Offline / unreachable backend fails silently so local gameplay starts cleanly
+    }
+  }
+
+  _applyCloudPayloadLocally(cloudSave) {
+    if (!cloudSave) return;
+    this.save = ensureProgressionState(cloudSave);
+    for (const m of this.save.missions || []) {
+      if (m.completed) m._progCounted = true;
+    }
+    this._persistSave(false);
+    this.refreshAllMenus();
+    this.handlers.onEquipmentChanged?.(
+      this.getEquippedCharacter(),
+      this.getEquippedBoard(),
+      this.save.baseMultiplier,
+      this.getUnlockedPowersForBoard(this.save.equippedBoard)
+    );
+  }
+
+  _setupOnlineAndLeaderboardControls() {
+    const opt = this._abortController ? { signal: this._abortController.signal } : undefined;
+
+    const setAuthMode = (mode) => {
+      this.authMode = mode === 'register' ? 'register' : 'login';
+      const isReg = this.authMode === 'register';
+      this.els.btnAuthModeLogin?.classList.toggle('is-active', !isReg);
+      this.els.btnAuthModeRegister?.classList.toggle('is-active', isReg);
+      if (this.els.authUsernameInput) this.els.authUsernameInput.hidden = !isReg;
+      if (this.els.authEmailInput) {
+        this.els.authEmailInput.placeholder = isReg ? 'Email address' : 'Email or Username';
+      }
+      if (this.els.btnAuthSubmit) {
+        this.els.btnAuthSubmit.textContent = isReg ? '✨ Create Online Account' : '🔐 Sign In';
+      }
+      if (this.els.authFeedback) this.els.authFeedback.textContent = '';
+    };
+
+    this.els.btnAuthModeLogin?.addEventListener('click', () => {
+      this.audio.playClick();
+      setAuthMode('login');
+    }, opt);
+    this.els.btnAuthModeRegister?.addEventListener('click', () => {
+      this.audio.playClick();
+      setAuthMode('register');
+    }, opt);
+
+    this.els.btnAuthSubmit?.addEventListener('click', async () => {
+      this.audio.playClick();
+      const emailOrId = String(this.els.authEmailInput?.value || '').trim();
+      const password = String(this.els.authPasswordInput?.value || '');
+      const username = String(this.els.authUsernameInput?.value || '').trim();
+      if (this.els.authFeedback) this.els.authFeedback.textContent = 'Connecting...';
+      if (this.els.btnAuthSubmit) this.els.btnAuthSubmit.disabled = true;
+
+      let res;
+      if (this.authMode === 'register') {
+        res = await this.onlineClient.register({
+          username,
+          email: emailOrId,
+          password,
+          save: this.save,
+        });
+      } else {
+        res = await this.onlineClient.login({
+          identifier: emailOrId,
+          password,
+        });
+      }
+      if (this.els.btnAuthSubmit) this.els.btnAuthSubmit.disabled = false;
+
+      if (!res.ok) {
+        if (this.els.authFeedback) {
+          this.els.authFeedback.textContent = res.unreachable
+            ? '📴 Backend unreachable — local offline play stays active!'
+            : `❌ ${res.error || 'Authentication failed.'}`;
+        }
+        return;
+      }
+
+      if (this.els.authPasswordInput) this.els.authPasswordInput.value = '';
+      if (res.data?.cloudSave?.save) {
+        const merged = mergeProgressionSaves(this.save, res.data.cloudSave.save);
+        this._applyCloudPayloadLocally(merged);
+      }
+      await this.syncManager.syncNow().catch(() => {});
+      await this._refreshCloudSnapshots();
+      this._renderCloudAccountView();
+      this.openProfile('cloud');
+    }, opt);
+
+    this.els.btnAuthLogout?.addEventListener('click', async () => {
+      this.audio.playClick();
+      await this.onlineClient.logout();
+      this._cloudSnapshots = [];
+      this.pendingConflict = null;
+      this._renderCloudAccountView();
+    }, opt);
+
+    this.els.btnCloudSave?.addEventListener('click', async () => {
+      this.audio.playClick();
+      if (this.els.cloudAccountSub) this.els.cloudAccountSub.textContent = 'Saving to cloud...';
+      const res = await this.onlineClient.saveToCloud({ save: this.save, strategy: 'strict' });
+      if (res.status === 409 && res.code === 'VERSION_CONFLICT') {
+        this.pendingConflict = res.data;
+        if (this.els.cloudConflictBox) this.els.cloudConflictBox.hidden = false;
+        if (this.els.cloudConflictMsg) {
+          this.els.cloudConflictMsg.textContent = `Conflict detected: server is at v${res.data.serverVersion}. Merge progress or pull server copy?`;
+        }
+        return;
+      }
+      if (res.ok && res.data?.save) {
+        this.pendingConflict = null;
+        if (this.els.cloudConflictBox) this.els.cloudConflictBox.hidden = true;
+        this._applyCloudPayloadLocally(res.data.save);
+        await this._refreshCloudSnapshots();
+        this._renderCloudAccountView();
+      } else if (this.els.cloudAccountSub) {
+        this.els.cloudAccountSub.textContent = `⚠️ ${res.error || 'Could not save to cloud.'}`;
+      }
+    }, opt);
+
+    this.els.btnCloudRestore?.addEventListener('click', async () => {
+      this.audio.playClick();
+      const res = await this.onlineClient.restoreCloudSave();
+      if (res.ok && res.data?.save) {
+        this.pendingConflict = null;
+        if (this.els.cloudConflictBox) this.els.cloudConflictBox.hidden = true;
+        this._applyCloudPayloadLocally(res.data.save);
+        await this._refreshCloudSnapshots();
+        this._renderCloudAccountView();
+        this._showReward('☁️', 'Cloud Save Restored', `Restored verified cloud version v${res.data.version}.`);
+      } else if (this.els.cloudAccountSub) {
+        this.els.cloudAccountSub.textContent = `⚠️ ${res.error || 'Restore failed.'}`;
+      }
+    }, opt);
+
+    this.els.btnCloudSyncNow?.addEventListener('click', async () => {
+      this.audio.playClick();
+      const syncRes = await this.syncManager.syncNow();
+      await this._refreshCloudSnapshots();
+      this._renderCloudAccountView();
+      if (this.els.cloudAccountSub) {
+        this.els.cloudAccountSub.textContent = syncRes.synced
+          ? `✅ Cross-device merge complete (v${this.onlineClient.getCloudVersion() || 1}).`
+          : `⚠️ ${syncRes.error || 'Offline — queued locally.'}`;
+      }
+    }, opt);
+
+    this.els.btnConflictMerge?.addEventListener('click', async () => {
+      this.audio.playClick();
+      const res = await this.onlineClient.saveToCloud({ save: this.save, strategy: 'merge' });
+      if (res.ok && res.data?.save) {
+        this.pendingConflict = null;
+        if (this.els.cloudConflictBox) this.els.cloudConflictBox.hidden = true;
+        this._applyCloudPayloadLocally(res.data.save);
+        await this._refreshCloudSnapshots();
+        this._renderCloudAccountView();
+      }
+    }, opt);
+
+    this.els.btnConflictPull?.addEventListener('click', async () => {
+      this.audio.playClick();
+      const res = await this.onlineClient.restoreCloudSave();
+      if (res.ok && res.data?.save) {
+        this.pendingConflict = null;
+        if (this.els.cloudConflictBox) this.els.cloudConflictBox.hidden = true;
+        this._applyCloudPayloadLocally(res.data.save);
+        this._renderCloudAccountView();
+      }
+    }, opt);
+
+    // Leaderboard triggers & pagination
+    this.els.btnHomeLeaderboard?.addEventListener('click', () => this.openLeaderboard(), opt);
+    this.els.btnOpenLeaderboardFromProfile?.addEventListener('click', () => {
+      if (this.els.profileDialog?.open) this.els.profileDialog.close();
+      this.openLeaderboard();
+    }, opt);
+    this.els.btnGoLeaderboard?.addEventListener('click', () => {
+      this.openLeaderboard();
+    }, opt);
+    this.els.btnLbOpenAccount?.addEventListener('click', () => {
+      if (this.els.leaderboardDialog?.open) this.els.leaderboardDialog.close();
+      this.openProfile('cloud');
+    }, opt);
+
+    const switchLbPeriod = (period) => {
+      this.audio.playClick();
+      this.lbPeriod = period || 'global';
+      this.lbPage = 1;
+      this._fetchAndRenderLeaderboard();
+    };
+    this.els.lbPeriodButtons?.forEach((btn) => {
+      btn.addEventListener('click', () => switchLbPeriod(btn.dataset.lbPeriod), opt);
+    });
+    if (this.els.lbPeriodButtons?.length) {
+      this._setupTabKeyboard(this.els.lbPeriodButtons, (btn) => switchLbPeriod(btn.dataset.lbPeriod));
+    }
+    this.els.lbModeSelect?.addEventListener('change', (e) => {
+      this.lbMode = e.target.value || 'all';
+      this.lbPage = 1;
+      this._fetchAndRenderLeaderboard();
+    }, opt);
+    this.els.btnLbPrev?.addEventListener('click', () => {
+      if (this.lbPage > 1) {
+        this.audio.playClick();
+        this.lbPage -= 1;
+        this._fetchAndRenderLeaderboard();
+      }
+    }, opt);
+    this.els.btnLbNext?.addEventListener('click', () => {
+      this.audio.playClick();
+      this.lbPage += 1;
+      this._fetchAndRenderLeaderboard();
+    }, opt);
+  }
+
+  async _refreshCloudSnapshots() {
+    if (!this.onlineClient?.isSignedIn?.()) return;
+    const res = await this.onlineClient.getCloudSave();
+    if (res.ok && res.data) {
+      this._cloudSnapshots = res.data.snapshots || [];
+    }
+  }
+
+  _renderCloudAccountView() {
+    const signedIn = this.onlineClient?.isSignedIn?.();
+    if (this.els.authLoggedOutView) this.els.authLoggedOutView.hidden = Boolean(signedIn);
+    if (this.els.authLoggedInView) this.els.authLoggedInView.hidden = !signedIn;
+    if (this.els.cloudConflictBox) this.els.cloudConflictBox.hidden = !this.pendingConflict;
+
+    if (this.els.cloudConnStatus) {
+      const online = typeof navigator === 'undefined' || navigator.onLine !== false;
+      this.els.cloudConnStatus.textContent = !online
+        ? '📴 Browser Offline · Local Play Active'
+        : this.onlineClient.backendReachable === false
+          ? '⚠️ Backend Unreachable · Playing Offline Locally'
+          : signedIn
+            ? `🟢 Connected · Signed in as ${this.onlineClient.currentUser?.username}`
+            : '🌐 Online Services Ready · Sign in to sync across devices';
+    }
+
+    if (!signedIn) return;
+    const user = this.onlineClient.currentUser;
+    const ver = this.onlineClient.getCloudVersion();
+    if (this.els.cloudAccountIdentity) {
+      this.els.cloudAccountIdentity.textContent = `${user.username} (${user.email})`;
+    }
+    if (this.els.cloudSaveVersionPill) {
+      this.els.cloudSaveVersionPill.textContent = ver ? `Cloud v${ver}` : 'Ready';
+    }
+    if (this.els.cloudSnapshotsList) {
+      this.els.cloudSnapshotsList.replaceChildren();
+      if (!this._cloudSnapshots.length) {
+        const empty = document.createElement('div');
+        empty.className = 'card-sub-desc';
+        empty.textContent = 'Save or sync once to view restore points.';
+        this.els.cloudSnapshotsList.appendChild(empty);
+      } else {
+        for (const snap of this._cloudSnapshots) {
+          const row = document.createElement('div');
+          row.className = 'history-row';
+          row.innerHTML = `
+            <span class="card-sub-desc"><strong>v${snap.version}</strong> · ${escapeHtml(snap.reason)} · ${new Date(snap.createdAt).toLocaleTimeString()}</span>
+          `;
+          const restoreBtn = document.createElement('button');
+          restoreBtn.type = 'button';
+          restoreBtn.className = 'profile-mini-btn';
+          restoreBtn.textContent = 'Restore';
+          restoreBtn.addEventListener('click', async () => {
+            this.audio.playClick();
+            const r = await this.onlineClient.restoreCloudSave(snap.version);
+            if (r.ok && r.data?.save) {
+              this._applyCloudPayloadLocally(r.data.save);
+              await this._refreshCloudSnapshots();
+              this._renderCloudAccountView();
+            }
+          });
+          row.appendChild(restoreBtn);
+          this.els.cloudSnapshotsList.appendChild(row);
+        }
+      }
+    }
+  }
+
+  openLeaderboard() {
+    this.audio.playClick();
+    if (this.els.leaderboardDialog && !this.els.leaderboardDialog.open) {
+      this.els.leaderboardDialog.showModal();
+    }
+    this._fetchAndRenderLeaderboard();
+  }
+
+  async _fetchAndRenderLeaderboard() {
+    this.els.lbPeriodButtons?.forEach((btn) => {
+      btn.setAttribute('aria-selected', String((btn.dataset.lbPeriod || 'global') === this.lbPeriod));
+    });
+    if (this.els.lbList) {
+      this.els.lbList.innerHTML = '<div class="shop-empty-state">Loading rankings...</div>';
+    }
+
+    const res = await this.onlineClient.getLeaderboard({
+      period: this.lbPeriod,
+      mode: this.lbMode,
+      page: this.lbPage,
+      limit: 12,
+    });
+
+    if (!res.ok) {
+      if (this.els.lbPersonalRank) {
+        this.els.lbPersonalRank.textContent = res.unreachable ? 'Offline Mode' : 'Rankings Unavailable';
+      }
+      if (this.els.lbPersonalSub) {
+        this.els.lbPersonalSub.textContent = res.unreachable
+          ? 'Backend unreachable — offline gameplay & local high scores remain saved.'
+          : res.error || 'Could not load rankings.';
+      }
+      if (this.els.lbList) {
+        this.els.lbList.innerHTML = `<div class="shop-empty-state">${escapeHtml(
+          res.unreachable ? '📡 Connect to Metro Rush online server to view Global / Weekly / Monthly leaderboards.' : res.error
+        )}</div>`;
+      }
+      if (this.els.btnLbPrev) this.els.btnLbPrev.disabled = true;
+      if (this.els.btnLbNext) this.els.btnLbNext.disabled = true;
+      if (this.els.lbPageLabel) this.els.lbPageLabel.textContent = 'Page 1 / 1';
+      return;
+    }
+
+    const { entries = [], page = 1, totalPages = 1, hasPrev, hasNext, personalRank, periodKey } = res.data;
+    const myUserId = this.onlineClient.currentUser?.id || null;
+
+    if (this.els.lbPersonalRank) {
+      this.els.lbPersonalRank.textContent = personalRank
+        ? `Your Rank: #${personalRank.rank} (${personalRank.bestScore.toLocaleString()})`
+        : this.onlineClient.isSignedIn()
+          ? 'Your Rank: Unranked yet'
+          : 'Not Signed In';
+    }
+    if (this.els.lbPersonalSub) {
+      this.els.lbPersonalSub.textContent = personalRank
+        ? `Best Distance: ${personalRank.bestDistance.toLocaleString()}m · ${personalRank.runsCount} verified run(s) · Window: ${periodKey}`
+        : this.onlineClient.isSignedIn()
+          ? 'Complete a run to claim your rank!'
+          : 'Sign in via Profile → Cloud to appear on leaderboards!';
+    }
+
+    if (this.els.lbList) {
+      this.els.lbList.replaceChildren();
+      if (!entries.length) {
+        this.els.lbList.innerHTML = '<div class="shop-empty-state">No verified runs in this ranking period yet!</div>';
+      } else {
+        for (const row of entries) {
+          const isMe = myUserId && row.userId === myUserId;
+          const medal = row.rank === 1 ? '🥇' : row.rank === 2 ? '🥈' : row.rank === 3 ? '🥉' : `#${row.rank}`;
+          const el = document.createElement('div');
+          el.className = `lb-row ${isMe ? 'is-me' : ''}`;
+          el.innerHTML = `
+            <span class="lb-rank-badge">${medal}</span>
+            <div class="lb-player-info">
+              <div style="font-weight:900;font-size:0.88rem;">${escapeHtml(row.username)}${isMe ? ' (You)' : ''}</div>
+              <div class="card-sub-desc">LV ${row.level} · ${Number(row.bestDistance || 0).toLocaleString()}m · ${row.runsCount} run(s)</div>
+            </div>
+            <div class="lb-score-col">${Number(row.bestScore || 0).toLocaleString()}</div>
+          `;
+          this.els.lbList.appendChild(el);
+        }
+      }
+    }
+
+    if (this.els.lbPageLabel) this.els.lbPageLabel.textContent = `Page ${page} / ${totalPages}`;
+    if (this.els.btnLbPrev) this.els.btnLbPrev.disabled = !hasPrev;
+    if (this.els.btnLbNext) this.els.btnLbNext.disabled = !hasNext;
+  }
+
+  _renderProfileAchievements() {
+    if (!this.els.profileAchievementsList || !this.els.profileAchFilters) return;
+    this.els.profileAchFilters.replaceChildren();
+    const cats = [{ id: 'all', label: 'All', icon: '🏅' }, ...ACHIEVEMENT_CATEGORIES];
+    for (const cat of cats) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `profile-ach-filter-btn ${this.profileAchFilter === cat.id ? 'is-active' : ''}`;
+      btn.textContent = `${cat.icon} ${cat.label}`;
+      btn.addEventListener('click', () => {
+        this.audio.playClick();
+        this.profileAchFilter = cat.id;
+        this._renderProfileAchievements();
+      });
+      this.els.profileAchFilters.appendChild(btn);
+    }
+
+    this.els.profileAchievementsList.replaceChildren();
+    const unlockedSet = new Set(this.save.unlockedAchievements || []);
+    const list = ACHIEVEMENTS_CATALOG.filter(
+      (a) => this.profileAchFilter === 'all' || a.category === this.profileAchFilter
+    );
+    for (const ach of list) {
+      const unlocked = unlockedSet.has(ach.id);
+      const val = Math.min(ach.goal, Math.max(0, Math.floor(Number(ach.metric(this.save)) || 0)));
+      const cosNote = ach.rewardCosmetic ? ` · 👕 ${ach.rewardCosmetic.label}` : '';
+      const card = document.createElement('div');
+      card.className = `achievement-card ${unlocked ? 'is-unlocked' : ''}`;
+      card.innerHTML = `
+        <div class="mission-top">
+          <span>${unlocked ? '✅' : ach.icon} ${escapeHtml(ach.name)}</span>
+          <span>${unlocked ? 'UNLOCKED' : `${val.toLocaleString()} / ${ach.goal.toLocaleString()}`}</span>
+        </div>
+        <div class="card-sub-desc">${escapeHtml(ach.desc)}</div>
+        <progress class="mission-progress" max="${ach.goal}" value="${unlocked ? ach.goal : val}"></progress>
+        <div class="card-sub-desc">+${ach.rewardCoins} 🪙${ach.rewardKeys ? ` · +${ach.rewardKeys} 🔑` : ''} · +${ach.rewardXp} XP${escapeHtml(cosNote)}</div>
+      `;
+      this.els.profileAchievementsList.appendChild(card);
+    }
+  }
+
+  _renderProfileHistory() {
+    if (!this.els.profileHistoryList) return;
+    this.els.profileHistoryList.replaceChildren();
+    const hist = this.save.rewardHistory || [];
+    if (hist.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'shop-empty-state';
+      empty.textContent = 'No rewards recorded yet. Complete runs, missions, or daily challenges!';
+      this.els.profileHistoryList.appendChild(empty);
+      return;
+    }
+    for (const item of hist) {
+      const row = document.createElement('div');
+      row.className = 'history-row';
+      const timeLabel = item.timestamp ? new Date(item.timestamp).toLocaleDateString() : '';
+      row.innerHTML = `
+        <div>
+          <div style="font-weight:800;font-size:0.84rem;">${escapeHtml(item.icon || '🎁')} ${escapeHtml(item.title)}</div>
+          <div class="card-sub-desc">${escapeHtml(item.rewardText || '')}</div>
+        </div>
+        <span class="card-sub-desc">${escapeHtml(timeLabel)}</span>
+      `;
+      this.els.profileHistoryList.appendChild(row);
+    }
   }
 
   getUnlockedPowersForBoard(boardId) {
@@ -485,12 +1211,30 @@ export class UIManager {
     return this.save.baseMultiplier;
   }
 
+  getSwipeThreshold() {
+    const mode = this.save.swipeSensitivity || 'normal';
+    if (mode === 'fast') return 16;
+    if (mode === 'relaxed') return 34;
+    return 24;
+  }
+
   _bindEvents() {
     const startRun = () => {
       this.audio.unlock();
       this.audio.playClick();
       this.creditedRunCoins = 0;
+      this.creditedRunDistance = 0;
+      this.creditedRunXp = 0;
       this.lastRunDistDelta = 0;
+      this.runXpGained = 0;
+      this.runAchievements = [];
+      this.runMissionsCompletedCount = 0;
+      this.runToken =
+        typeof crypto !== 'undefined' && crypto.randomUUID
+          ? `run_${crypto.randomUUID()}`
+          : `run_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      this._notifiedDailyChallengeIds.clear();
+      this.runCountedCompleted = false;
       this.dailyDistanceToastShown =
         this.save.daily.dailyDistance.progress >= this.save.daily.dailyDistance.goal;
       this.boardChallengeToastShown =
@@ -514,6 +1258,8 @@ export class UIManager {
         useHeadstart,
         useScoreBoost,
         cityCfg: this.getActiveCity(),
+        weatherMode: this.save.weatherMode || 'auto',
+        timeMode: this.save.timeMode || 'auto',
         modeCfg: this.getActiveRunMode(),
         bestDistanceMark: this.save.stats?.bestDistance || 0,
       });
@@ -565,7 +1311,18 @@ export class UIManager {
     });
 
     // Home side tiles & bottom nav
-    this.els.navMe.addEventListener('click', () => this.openMe('boards'));
+    this.els.navMe.addEventListener('click', () => this.openMe('characters'));
+    this.els.navProfile?.addEventListener('click', () => this.openProfile());
+    this.els.btnTopLevel?.addEventListener('click', () => this.openProfile());
+    this.els.btnProfileAlbums?.addEventListener('click', () => {
+      if (this.els.profileDialog?.open) this.els.profileDialog.close();
+      this.openMe('collections');
+    });
+    this.els.btnProfileBackup?.addEventListener('click', () => {
+      if (this.els.profileDialog?.open) this.els.profileDialog.close();
+      this.els.btnOpenBackup?.click();
+    });
+    this.els.btnHomeDailyChallenge?.addEventListener('click', () => this.openMissions('daily'));
     this.els.btnSideBoardPreview.addEventListener('click', () => this.openMe('boards'));
     this.els.navShop.addEventListener('click', () => this.openShop('offers'));
     this.els.btnSideMystery.addEventListener('click', () => this.openShop('offers'));
@@ -589,11 +1346,29 @@ export class UIManager {
       this._renderEventsContent();
     });
 
+    this.els.missionTabButtons.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.audio.playClick();
+        this.missionTab = btn.dataset.missionTab || 'daily';
+        this._renderMissionsContent();
+      });
+    });
+    this._setupTabKeyboard(this.els.missionTabButtons, (btn) => {
+      this.audio.playClick();
+      this.missionTab = btn.dataset.missionTab || 'daily';
+      this._renderMissionsContent();
+    });
+
     // ME screen controls
     this.els.btnMeClose.addEventListener('click', () => this.closeMe());
     this.els.btnMeCamera.addEventListener('click', () => {
       this.audio.playClick();
       this.handlers.onToggleShowcaseAngle?.();
+    });
+    this.els.btnMeRotate?.addEventListener('click', () => {
+      this.audio.playClick();
+      this.handlers.onRotateShowcase?.(Math.PI / 2);
+      this.els.meRotateHint?.classList.add('is-interacted');
     });
 
     // Drag-to-spin on 3D showcase area
@@ -605,15 +1380,17 @@ export class UIManager {
       lastStageX = e.clientX;
       this.els.meRotateHint?.classList.add('is-interacted');
     });
+    const signal = this._abortController?.signal;
+    const opt = signal ? { signal } : undefined;
     window.addEventListener('pointermove', (e) => {
       if (!draggingShowcase) return;
       const dx = e.clientX - lastStageX;
       lastStageX = e.clientX;
       this.handlers.onRotateShowcase?.(dx * 0.014);
-    });
+    }, opt);
     window.addEventListener('pointerup', () => {
       draggingShowcase = false;
-    });
+    }, opt);
 
     this.els.meTabButtons.forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -632,19 +1409,36 @@ export class UIManager {
     this.els.meSearchInput.addEventListener('input', () => this._renderMeGrid());
     this.els.btnMePrimary.addEventListener('click', () => this._handleMePrimaryAction());
 
-    // Shop tabs
-    this.els.shopTabButtons.forEach((btn) => {
-      btn.addEventListener('click', () => {
-        this.audio.playClick();
-        this.shopTab = btn.dataset.shopTab;
-        this._renderShop();
-      });
-    });
-    this._setupTabKeyboard(this.els.shopTabButtons, (btn) => {
+    // Shop tabs & filter/search
+    this.confirmModal = createConfirmController(
+      {
+        dialog: this.els.confirmDialog,
+        previewEl: this.els.confirmPreview,
+        titleEl: this.els.confirmTitle,
+        descEl: this.els.confirmDesc,
+        costEl: this.els.confirmCostPill,
+        confirmBtn: this.els.btnConfirmYes,
+        cancelBtn: this.els.btnConfirmNo,
+      },
+      {
+        onConfirmClick: () => this.audio.playClick(),
+        onCancelClick: () => this.audio.playClick(),
+      }
+    );
+
+    const switchShopTab = (nextTab) => {
       this.audio.playClick();
-      this.shopTab = btn.dataset.shopTab;
+      this.shopTab = nextTab;
+      this.shopSelectedKey = null;
+      this._clearShopFeedback();
       this._renderShop();
+    };
+    this.els.shopTabButtons.forEach((btn) => {
+      btn.addEventListener('click', () => switchShopTab(btn.dataset.shopTab));
     });
+    this._setupTabKeyboard(this.els.shopTabButtons, (btn) => switchShopTab(btn.dataset.shopTab));
+    this.els.shopFilterSelect?.addEventListener('change', () => this._renderShop());
+    this.els.shopSearchInput?.addEventListener('input', () => this._renderShop());
 
     // Mute toggles
     const toggleMute = () => {
@@ -659,6 +1453,38 @@ export class UIManager {
       toggleMute();
     });
     this.els.btnSettingsMute.addEventListener('click', toggleMute);
+
+    this.els.btnSettingsMusicMute?.addEventListener('click', () => {
+      this.save.musicMuted = !this.save.musicMuted;
+      this.audio.setMusicMuted(this.save.musicMuted);
+      if (!this.save.muted && !this.save.musicMuted) this.audio.playMenuNav?.();
+      this._persistSave();
+      this._syncMuteButtons();
+    });
+
+    this.els.btnSettingsSfxMute?.addEventListener('click', () => {
+      this.save.sfxMuted = !this.save.sfxMuted;
+      this.audio.setSfxMuted(this.save.sfxMuted);
+      if (!this.save.muted && !this.save.sfxMuted) this.audio.playClick();
+      this._persistSave();
+      this._syncMuteButtons();
+    });
+
+    this.els.settingsMusicVolume?.addEventListener('input', (e) => {
+      const pct = Math.max(0, Math.min(100, Number(e.target.value) || 0));
+      this.save.musicVolume = pct / 100;
+      this.audio.setMusicVolume(this.save.musicVolume);
+      this._persistSave();
+      this._syncMuteButtons();
+    });
+
+    this.els.settingsSfxVolume?.addEventListener('input', (e) => {
+      const pct = Math.max(0, Math.min(100, Number(e.target.value) || 0));
+      this.save.sfxVolume = pct / 100;
+      this.audio.setSfxVolume(this.save.sfxVolume);
+      this._persistSave();
+      this._syncMuteButtons();
+    });
 
     this.els.btnSettingsGhost.addEventListener('click', () => {
       this.save.ghostOptIn = true;
@@ -679,6 +1505,42 @@ export class UIManager {
 
     this.els.btnSettingsHandedness?.addEventListener('click', () => {
       this.save.leftHandedHud = !this.save.leftHandedHud;
+      this.audio.playClick();
+      this._persistSave();
+      this._syncMuteButtons();
+    });
+
+    this.els.settingsQualitySelect?.addEventListener('change', (e) => {
+      const val = e.target.value;
+      this.save.graphicsQuality = ['auto', 'high', 'balanced', 'performance'].includes(val) ? val : 'auto';
+      this.audio.playClick();
+      this._persistSave();
+      this.handlers.onQualityChanged?.(this.save.graphicsQuality);
+      this._syncMuteButtons();
+    });
+
+    this.els.btnSettingsControlsGuide?.addEventListener('click', () => {
+      this.openControlsGuide();
+    });
+
+    this.els.btnSettingsFps?.addEventListener('click', () => {
+      this.save.showFpsCounter = !this.save.showFpsCounter;
+      this.audio.playClick();
+      this._persistSave();
+      this._syncMuteButtons();
+    });
+
+    this.els.settingsSwipeSelect?.addEventListener('change', (e) => {
+      const val = e.target.value;
+      this.save.swipeSensitivity = ['fast', 'normal', 'relaxed'].includes(val) ? val : 'normal';
+      this.audio.playClick();
+      this._persistSave();
+      this._syncMuteButtons();
+    });
+
+    this.els.settingsLangSelect?.addEventListener('change', (e) => {
+      const val = e.target.value;
+      this.save.language = ['en', 'hi', 'es'].includes(val) ? val : 'en';
       this.audio.playClick();
       this._persistSave();
       this._syncMuteButtons();
@@ -737,16 +1599,26 @@ export class UIManager {
         if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.ownedBoards)) {
           throw new Error('Invalid save format');
         }
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(parsed));
-        this.save = this._loadSave();
+        this.save = ensureProgressionState(sanitizeSaveData(parsed));
+        for (const m of this.save.missions || []) {
+          if (m.completed) m._progCounted = true;
+        }
+        this._persistSave();
         this.previewBoardId = this.save.equippedBoard;
         this.previewCharId = this.save.equippedCharacter;
-        this.audio.setMuted(this.save.muted);
+        this.audio.setMuted?.(this.save.muted);
+        this.audio.setMusicMuted?.(this.save.musicMuted);
+        this.audio.setSfxMuted?.(this.save.sfxMuted);
+        this.audio.setMusicVolume?.(this.save.musicVolume ?? 0.65);
+        this.audio.setSfxVolume?.(this.save.sfxVolume ?? 0.85);
         this._syncMuteButtons();
         this.refreshAllMenus();
         this.handlers.onGhostSettingChanged?.(this.save.ghostEnabled);
         this.handlers.onReducedFxChanged?.(this.save.reducedScreenFx);
+        this.handlers.onQualityChanged?.(this.save.graphicsQuality);
         this.handlers.onCityChanged?.(this.getActiveCity());
+        this.handlers.onWeatherChanged?.(this.save.weatherMode);
+        this.handlers.onTimeChanged?.(this.save.timeMode);
         this.handlers.onEquipmentChanged?.(
           this.getEquippedCharacter(),
           this.getEquippedBoard(),
@@ -764,16 +1636,23 @@ export class UIManager {
       }
     });
 
-    this.els.btnResetSave.addEventListener('click', () => {
+    const performResetSave = () => {
       this.save = createDefaultSave();
       this._persistSave();
       this.handlers.onClearGhost?.();
       this.handlers.onGhostSettingChanged?.(this.save.ghostEnabled);
       this.handlers.onReducedFxChanged?.(this.save.reducedScreenFx);
+      this.handlers.onQualityChanged?.(this.save.graphicsQuality);
       this.handlers.onCityChanged?.(this.getActiveCity());
+      this.handlers.onWeatherChanged?.(this.save.weatherMode);
+      this.handlers.onTimeChanged?.(this.save.timeMode);
       this.previewBoardId = this.save.equippedBoard;
       this.previewCharId = this.save.equippedCharacter;
-      this.audio.setMuted(false);
+      this.audio.setMuted?.(false);
+      this.audio.setMusicMuted?.(false);
+      this.audio.setSfxMuted?.(false);
+      this.audio.setMusicVolume?.(this.save.musicVolume ?? 0.65);
+      this.audio.setSfxVolume?.(this.save.sfxVolume ?? 0.85);
       this._syncMuteButtons();
       this.refreshAllMenus();
       this.handlers.onEquipmentChanged?.(
@@ -782,21 +1661,50 @@ export class UIManager {
         this.save.baseMultiplier,
         this.getUnlockedPowersForBoard(this.save.equippedBoard)
       );
-      this.els.settingsDialog.close();
+      if (this.els.settingsDialog.open) this.els.settingsDialog.close();
+    };
+
+    this.els.btnResetSave.addEventListener('click', () => {
+      const lang = this.save.language || 'en';
+      if (this.confirmModal) {
+        this.confirmModal.ask({
+          previewHtml: '⚠️',
+          title: t(lang, 'settings.resetConfirmTitle', 'Reset All Progress?'),
+          desc: t(
+            lang,
+            'settings.resetConfirmDesc',
+            'This clears Coins, Keys, Unlocked Runners/Boards, Missions, and High Score.'
+          ),
+          costText: 'Irreversible Local Save Reset',
+          confirmLabel: t(lang, 'settings.resetConfirmBtn', 'Yes, Reset Save'),
+          danger: true,
+          onConfirm: performResetSave,
+        });
+      } else {
+        performResetSave();
+      }
     });
 
-    // Fullscreen toggle on start screen (gracefully hidden if unsupported)
+    // Fullscreen toggle (start screen + settings dialog, gracefully hidden if unsupported)
     const fsSupported = Boolean(
       document.fullscreenEnabled || document.webkitFullscreenEnabled
     );
     if (!fsSupported) {
-      this.els.btnFullscreen.hidden = true;
+      if (this.els.btnFullscreen) this.els.btnFullscreen.hidden = true;
+      if (this.els.btnSettingsFullscreen) this.els.btnSettingsFullscreen.hidden = true;
     } else {
       const updateFsLabel = () => {
         const active = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
-        this.els.btnFullscreenLabel.textContent = active ? 'Exit Full' : 'Fullscreen';
+        if (this.els.btnFullscreenLabel) {
+          this.els.btnFullscreenLabel.textContent = active ? 'Exit Full' : 'Fullscreen';
+        }
+        if (this.els.btnSettingsFullscreen) {
+          this.els.btnSettingsFullscreen.textContent = active
+            ? 'Fullscreen Mode: ON'
+            : 'Fullscreen Mode: OFF';
+        }
       };
-      this.els.btnFullscreen.addEventListener('click', () => {
+      const toggleFullscreen = () => {
         this.audio.playClick();
         const active = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
         if (!active) {
@@ -807,9 +1715,13 @@ export class UIManager {
           const exit = document.exitFullscreen || document.webkitExitFullscreen;
           exit?.call(document)?.catch?.(() => {});
         }
-      });
-      document.addEventListener('fullscreenchange', updateFsLabel);
-      document.addEventListener('webkitfullscreenchange', updateFsLabel);
+      };
+      this.els.btnFullscreen?.addEventListener('click', toggleFullscreen);
+      this.els.btnSettingsFullscreen?.addEventListener('click', toggleFullscreen);
+      const fsOpt = this._abortController ? { signal: this._abortController.signal } : undefined;
+      document.addEventListener('fullscreenchange', updateFsLabel, fsOpt);
+      document.addEventListener('webkitfullscreenchange', updateFsLabel, fsOpt);
+      updateFsLabel();
     }
 
     // In-game HUD actions
@@ -859,6 +1771,10 @@ export class UIManager {
         this.els.hud.hidden = true;
         this.els.photoOverlay.hidden = false;
       }
+    });
+
+    this.els.btnPauseControls?.addEventListener('click', () => {
+      this.openControlsGuide();
     });
 
     this.els.btnPhotoSnap?.addEventListener('click', () => {
@@ -978,6 +1894,7 @@ export class UIManager {
       this.els.eventsDialog,
       this.els.settingsDialog,
       this.els.backupDialog,
+      this.els.profileDialog,
       this.els.rewardDialog,
       this.els.pauseDialog,
       this.els.gameoverDialog,
@@ -1003,45 +1920,30 @@ export class UIManager {
   }
 
   _setupTabKeyboard(tabButtons, onSelect) {
-    tabButtons.forEach((btn, idx) => {
-      btn.addEventListener('keydown', (e) => {
-        let nextIdx = -1;
-        if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabButtons.length;
-        else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabButtons.length) % tabButtons.length;
-        else if (e.key === 'Home') nextIdx = 0;
-        else if (e.key === 'End') nextIdx = tabButtons.length - 1;
-        if (nextIdx >= 0) {
-          e.preventDefault();
-          const target = tabButtons[nextIdx];
-          target.focus();
-          onSelect(target);
-        }
-      });
-    });
+    attachTabKeyboard(tabButtons, onSelect);
   }
 
   _setupDialogFallback() {
-    if ('closedBy' in HTMLDialogElement.prototype) return;
-    const outside = (e, dialog) => {
-      const r = dialog.getBoundingClientRect();
-      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
-    };
-    for (const d of document.querySelectorAll('dialog[closedby="any"]')) {
-      let pressedOutside = false;
-      d.addEventListener('pointerdown', (e) => {
-        pressedOutside = outside(e, d);
-      });
-      d.addEventListener('pointerup', (e) => {
-        if (pressedOutside && outside(e, d)) d.close();
-      });
-    }
+    installDialogOutsideDismissFallback();
   }
 
   _syncMuteButtons() {
     const muted = this.save.muted;
     this.els.btnHudMute.setAttribute('aria-pressed', String(muted));
     this.els.btnHudMute.classList.toggle('is-muted', muted);
-    this.els.btnSettingsMute.textContent = muted ? 'Sound Effects: OFF' : 'Sound Effects: ON';
+    this.els.btnSettingsMute.textContent = muted ? 'Master Audio: MUTED' : 'Master Audio: ON';
+    if (this.els.btnSettingsMusicMute) {
+      this.els.btnSettingsMusicMute.textContent = this.save.musicMuted ? '🎵 Music: OFF' : '🎵 Music: ON';
+    }
+    if (this.els.btnSettingsSfxMute) {
+      this.els.btnSettingsSfxMute.textContent = this.save.sfxMuted ? '🔊 SFX: OFF' : '🔊 SFX: ON';
+    }
+    const musPct = Math.round((this.save.musicVolume ?? 0.65) * 100);
+    const sfxPct = Math.round((this.save.sfxVolume ?? 0.85) * 100);
+    if (this.els.settingsMusicVolume) this.els.settingsMusicVolume.value = String(musPct);
+    if (this.els.settingsMusicVal) this.els.settingsMusicVal.textContent = `${musPct}%`;
+    if (this.els.settingsSfxVolume) this.els.settingsSfxVolume.value = String(sfxPct);
+    if (this.els.settingsSfxVal) this.els.settingsSfxVal.textContent = `${sfxPct}%`;
     this.els.btnSettingsGhost.textContent = this.save.ghostEnabled
       ? 'Ghost PB Runner: ON'
       : 'Ghost PB Runner: OFF';
@@ -1055,6 +1957,24 @@ export class UIManager {
         ? 'HUD Layout: Left-Handed'
         : 'HUD Layout: Right-Handed';
     }
+    if (this.els.btnSettingsFps) {
+      this.els.btnSettingsFps.textContent = this.save.showFpsCounter
+        ? 'Live FPS Counter: ON'
+        : 'Live FPS Counter: OFF';
+    }
+    if (this.els.settingsQualitySelect) {
+      this.els.settingsQualitySelect.value = this.save.graphicsQuality || 'auto';
+    }
+    if (this.els.settingsSwipeSelect) {
+      this.els.settingsSwipeSelect.value = this.save.swipeSensitivity || 'normal';
+    }
+    if (this.els.settingsLangSelect) {
+      this.els.settingsLangSelect.value = this.save.language || 'en';
+    }
+    if (this.els.hudFpsPill) {
+      this.els.hudFpsPill.hidden = !this.save.showFpsCounter;
+    }
+    applyLanguage(this.save.language || 'en', document);
     this.els.hud?.classList.toggle('hud-left-handed', Boolean(this.save.leftHandedHud));
   }
 
@@ -1080,7 +2000,11 @@ export class UIManager {
   }
 
   refreshAllMenus() {
+    ensureProgressionState(this.save);
     const totalBaseMult = this.save.baseMultiplier + this.getPermanentAlbumBonus();
+    const lp = getLevelProgress(this.save.playerXp);
+    const playerLevel = lp.level;
+    if (this.els.topLevel) this.els.topLevel.textContent = `LV ${playerLevel}`;
     this.els.topKeys.textContent = this.save.keys.toLocaleString();
     this.els.topCoins.textContent = this.save.totalCoins.toLocaleString();
     this.els.topBoards.textContent = this.save.hoverboards.toLocaleString();
@@ -1090,16 +2014,53 @@ export class UIManager {
 
     const activeCity = this.getActiveCity();
     const activeMode = this.getActiveRunMode();
-    if (this.els.homeTourIcon) this.els.homeTourIcon.textContent = activeCity.icon;
+    const wIcon =
+      this.save.weatherMode && this.save.weatherMode !== 'auto'
+        ? WEATHER_PRESETS[this.save.weatherMode]?.icon || ''
+        : '';
+    if (this.els.homeTourIcon) this.els.homeTourIcon.textContent = wIcon || activeCity.icon;
     if (this.els.homeTourLabel) {
       this.els.homeTourLabel.textContent =
         activeMode.id === 'classic' ? activeCity.name.split(' ')[0] : activeMode.name.split(' ')[0];
     }
     this._syncPrerunChips();
 
+    // Daily challenge indicator & notification badge
+    const dailyChallengesClaimable = (this.save.dailyChallenges?.items || []).filter(
+      (c) => c.completed && !c.claimed
+    ).length;
+    const dd = this.save.daily?.dailyDistance;
+    const wh = this.save.daily?.wordHunt;
+    const bc = this.save.daily?.boardChallenge;
+    const dailyReadyToClaim =
+      dailyChallengesClaimable > 0 ||
+      Boolean(wh && !wh.claimed && wh.collected?.every(Boolean)) ||
+      Boolean(dd && !dd.claimed && dd.progress >= dd.goal) ||
+      Boolean(bc && !bc.claimed && bc.progress >= bc.goal);
+    if (this.els.dailyChallengeStatus) {
+      const nextDaily = (this.save.dailyChallenges?.items || []).find((c) => !c.claimed);
+      if (dailyReadyToClaim) {
+        this.els.dailyChallengeStatus.textContent = 'CLAIM!';
+      } else if (nextDaily) {
+        this.els.dailyChallengeStatus.textContent = `${Math.floor(nextDaily.progress)}/${nextDaily.goal}`;
+      } else if (dd && !dd.claimed) {
+        this.els.dailyChallengeStatus.textContent = `${Math.floor(dd.progress || 0)}/${dd.goal}m`;
+      } else if (wh && !wh.claimed) {
+        const got = wh.collected?.filter(Boolean).length || 0;
+        this.els.dailyChallengeStatus.textContent = `${wh.word} ${got}/${wh.word.length}`;
+      } else {
+        this.els.dailyChallengeStatus.textContent = 'DONE ✓';
+      }
+    }
+    if (this.els.badgeDailyChallenge) {
+      this.els.badgeDailyChallenge.hidden = !dailyReadyToClaim;
+    }
+
     // Actionable red notification pills ONLY (completed claims or ready rewards — never static nagging counts!)
     const completedMissions = this.save.missions.filter((m) => m.completed).length;
-    const missionActionable = completedMissions === 3 ? 1 : 0;
+    const weeklyClaimable = (this.save.weeklyMissions || []).filter((m) => m.completed && !m.claimed).length;
+    const missionActionable =
+      (completedMissions === 3 ? 1 : 0) + weeklyClaimable + dailyChallengesClaimable;
     this.els.badgeSideMissions.textContent = String(missionActionable);
     this.els.badgeNavMissions.textContent = String(missionActionable);
     this.els.badgeSideMissions.hidden = missionActionable === 0;
@@ -1149,6 +2110,88 @@ export class UIManager {
     return count;
   }
 
+  openProfile(tab = null) {
+    this.audio.playClick();
+    if (tab) this.profileTab = tab;
+    const summary = getPlayerProfileSummary(this.save);
+    const lp = summary.levelProgress;
+    const avatarBase =
+      CHARACTERS.find((c) => c.id === summary.avatarCharId) || this.getEquippedCharacter();
+    const avatarStyled = resolveCharacterAppearance(
+      avatarBase,
+      this.save.equippedOutfits?.[avatarBase.id] || 'default'
+    );
+    const favChar =
+      CHARACTERS.find((c) => c.id === summary.favoriteCharacterId) || this.getEquippedCharacter();
+    const totalMult = this.save.baseMultiplier + this.getPermanentAlbumBonus();
+
+    if (this.els.profileAvatar) {
+      this.els.profileAvatar.innerHTML = renderCharacterThumbSvg(avatarStyled);
+    }
+    if (this.els.profileName) {
+      this.els.profileName.textContent = summary.username;
+    }
+    if (this.els.profileUsernameInput) {
+      this.els.profileUsernameInput.value = summary.username;
+    }
+    if (this.els.profileFavRunner) {
+      this.els.profileFavRunner.textContent = `Favorite Runner: ${favChar.name} · Score x${totalMult}`;
+    }
+    if (this.els.profileLevelPill) {
+      this.els.profileLevelPill.textContent = `Level ${lp.level}`;
+    }
+    if (this.els.profileXpLabel) {
+      this.els.profileXpLabel.textContent = `${lp.currentLevelXp.toLocaleString()} / ${lp.requiredForNext.toLocaleString()} XP to Level ${lp.level + 1} (${lp.totalXp.toLocaleString()} Total XP)`;
+    }
+    if (this.els.profileXpBar) {
+      this.els.profileXpBar.max = lp.requiredForNext;
+      this.els.profileXpBar.value = lp.currentLevelXp;
+    }
+    if (this.els.profileAchCountPill) {
+      this.els.profileAchCountPill.textContent = `${summary.unlockedAchievementsCount}/${summary.totalAchievementsCount}`;
+    }
+    if (this.els.profileAvatarPicker) {
+      this.els.profileAvatarPicker.hidden = true;
+      this.els.btnProfileAvatarToggle?.setAttribute('aria-expanded', 'false');
+    }
+
+    if (this.els.profileStatsGrid) {
+      this.els.profileStatsGrid.replaceChildren();
+      const metrics = [
+        { label: 'Highest Score', val: summary.highestScore.toLocaleString(), accent: 'is-cyan' },
+        { label: 'Total Distance', val: `${Math.floor(summary.totalDistance).toLocaleString()}m` },
+        { label: 'Total Runs', val: summary.totalRuns.toLocaleString() },
+        { label: 'Favorite Runner', val: favChar.name },
+        { label: 'Lifetime Coins', val: summary.lifetimeCoins.toLocaleString(), accent: 'coin-text' },
+        { label: 'Near Misses (Best)', val: `${summary.nearMisses} (x${summary.maxNearMissCombo})` },
+        { label: 'Missions Done', val: summary.missionsCompleted.toLocaleString() },
+        {
+          label: 'Achievements',
+          val: `${summary.unlockedAchievementsCount} / ${summary.totalAchievementsCount}`,
+          accent: 'is-cyan',
+        },
+        { label: 'Cities Explored', val: `${summary.visitedCitiesCount} / 5` },
+        { label: 'Secret Routes', val: summary.secretRoutesEntered.toLocaleString() },
+      ];
+      for (const m of metrics) {
+        const card = document.createElement('div');
+        card.className = 'go-stat';
+        card.innerHTML = `
+          <span class="tile-label">${escapeHtml(m.label)}</span>
+          <strong class="tile-value ${m.accent || ''}">${escapeHtml(m.val)}</strong>
+        `;
+        this.els.profileStatsGrid.appendChild(card);
+      }
+    }
+
+    this._renderProfileSyncBadge();
+    this._renderProfileTabs();
+
+    if (this.els.profileDialog && !this.els.profileDialog.open) {
+      this.els.profileDialog.showModal();
+    }
+  }
+
   // --- Screen Transitions ---
   showHomeScreen() {
     this.els.hud.hidden = true;
@@ -1158,10 +2201,20 @@ export class UIManager {
     this.els.meScreen.hidden = true;
     this.els.topBar.hidden = false;
     this.els.homeScreen.hidden = false;
+    this.els.homeScreen.classList.remove('is-entering');
+    void this.els.homeScreen.offsetWidth;
+    this.els.homeScreen.classList.add('is-entering');
     this.refreshAllMenus();
   }
 
   showHud() {
+    this._hudLast = {};
+    ensureProgressionState(this.save);
+    const activeCityId = this.save.activeCity || 'mumbai';
+    if (!this.save.visitedCities.includes(activeCityId)) {
+      this.save.visitedCities.push(activeCityId);
+      this._evaluateAndNotifyAchievements({ inRun: true });
+    }
     this.els.homeScreen.hidden = true;
     this.els.meScreen.hidden = true;
     this.els.topBar.hidden = true;
@@ -1187,7 +2240,7 @@ export class UIManager {
       .split('')
       .map(
         (ch, i) =>
-          `<span class="word-chip ${wh.collected?.[i] ? 'is-got' : ''}">${ch}</span>`
+          `<span class="word-chip ${wh.collected?.[i] ? 'is-got' : ''}">${escapeHtml(ch)}</span>`
       )
       .join('');
   }
@@ -1227,6 +2280,14 @@ export class UIManager {
     this.els.meFilterBar.hidden = !isCatalogTab;
     this.els.btnMePrimary.hidden = !isCatalogTab;
     this.els.meBoardAbilities.hidden = !(this.meTab === 'boards' || this.meTab === 'characters');
+    const powersOpt = this.els.meFilterSelect?.querySelector?.('option[value="powers"]');
+    if (powersOpt) {
+      powersOpt.hidden = this.meTab !== 'boards';
+      powersOpt.disabled = this.meTab !== 'boards';
+      if (this.meTab !== 'boards' && this.els.meFilterSelect.value === 'powers') {
+        this.els.meFilterSelect.value = 'default';
+      }
+    }
 
     const charCfg =
       CHARACTERS.find((c) => c.id === this.previewCharId) || this.getEquippedCharacter();
@@ -1244,24 +2305,31 @@ export class UIManager {
     } else if (this.meTab === 'characters') {
       this.els.meShowcaseTitle.textContent = resolvedPreviewChar.name;
       this.handlers.onShowcaseUpdate?.(resolvedPreviewChar, boardCfg, false);
-      this._renderCharacterOutfitSlots(charCfg);
+      this._renderCharacterOutfitSlots(charCfg, resolvedPreviewChar);
       this._updateMePrimaryButtonForChar(charCfg);
     } else if (this.meTab === 'upgrades') {
       this.els.meShowcaseTitle.textContent = 'Power-Up Upgrades';
       this.handlers.onShowcaseUpdate?.(this.getEquippedCharacter(), this.getEquippedBoard(), false);
     } else {
-      this.els.meShowcaseTitle.textContent = 'Collections & Albums';
+      this.els.meShowcaseTitle.textContent = 'Runner Profile & Albums';
       this.handlers.onShowcaseUpdate?.(this.getEquippedCharacter(), this.getEquippedBoard(), true);
     }
 
     this._renderMeGrid();
   }
 
-  _renderCharacterOutfitSlots(charCfg) {
+  _renderCharacterOutfitSlots(charCfg, resolvedPreview = charCfg) {
     this.els.meBoardAbilities.replaceChildren();
     const isOwned = this.save.ownedCharacters.includes(charCfg.id);
     const unlockedList = this.save.unlockedOutfits?.[charCfg.id] || ['default'];
     const equippedOutfit = this.save.equippedOutfits?.[charCfg.id] || 'default';
+
+    const poseTag = document.createElement('div');
+    poseTag.className = 'ability-slot-btn is-unlocked';
+    poseTag.title = 'Each outfit triggers a unique 3D idle stance';
+    const poseLabel = (resolvedPreview?.idleStyle || charCfg.idleStyle || 'hero').toUpperCase();
+    poseTag.innerHTML = `<span>🎭</span><span>Stance: ${escapeHtml(poseLabel)}</span>`;
+    this.els.meBoardAbilities.appendChild(poseTag);
 
     if (!isOwned && charCfg.tokenCost > 0) {
       const tokensHave = this.save.characterTokens?.[charCfg.id] || 0;
@@ -1533,9 +2601,9 @@ export class UIManager {
         card.innerHTML = `
           ${equipped ? '<span class="card-equipped-pill">EQUIPPED</span>' : ''}
           <div class="board-thumb">${renderBoardThumbSvg(b)}</div>
-          <span class="product-name">${b.name}</span>
-          <span class="card-perks">${perksSummary}</span>
-          <span class="product-price">${priceLabel}</span>
+          <span class="product-name">${escapeHtml(b.name)}</span>
+          <span class="card-perks">${escapeHtml(perksSummary)}</span>
+          <span class="product-price">${escapeHtml(priceLabel)}</span>
         `;
         card.addEventListener('click', () => {
           this.audio.playClick();
@@ -1589,9 +2657,9 @@ export class UIManager {
         card.innerHTML = `
           ${equipped ? '<span class="card-equipped-pill">EQUIPPED</span>' : ''}
           <div class="board-thumb">${renderCharacterThumbSvg(resolved)}</div>
-          <span class="product-name">${c.name}</span>
-          <span class="card-perks">${tokenSub}</span>
-          <span class="product-price">${priceLabel}</span>
+          <span class="product-name">${escapeHtml(c.name)}</span>
+          <span class="card-perks">${escapeHtml(tokenSub)}</span>
+          <span class="product-price">${escapeHtml(priceLabel)}</span>
         `;
         card.addEventListener('click', () => {
           this.audio.playClick();
@@ -1611,6 +2679,7 @@ export class UIManager {
         const lvl = this.save.upgrades[key];
         const isMax = lvl >= cfg.maxLevel;
         const curDur = cfg.baseDuration + (lvl - 1) * cfg.stepDuration;
+        const nextDur = curDur + cfg.stepDuration;
         const cost = isMax ? 0 : cfg.upgradeCosts[lvl - 1];
 
         const row = document.createElement('div');
@@ -1622,7 +2691,8 @@ export class UIManager {
 
         row.innerHTML = `
           <div>
-            <div class="product-name">${cfg.icon} ${cfg.name} — Lv ${lvl}/${cfg.maxLevel} (${curDur}s)</div>
+            <div class="product-name">${cfg.icon} ${escapeHtml(cfg.name)} — Lv ${lvl}/${cfg.maxLevel}</div>
+            <div class="card-sub-desc">${isMax ? `Maxed (${curDur}s)` : `Duration: ${curDur}s → ${nextDur}s (+${cfg.stepDuration}s)`}</div>
             <div class="upgrade-pips">${pipsHtml}</div>
           </div>
         `;
@@ -1649,9 +2719,28 @@ export class UIManager {
       return;
     }
 
-    // Collections & Sticker Book tab
+    // Runner Profile, Collections & Sticker Book tab
     const list = document.createElement('div');
     list.className = 'me-upgrade-list';
+
+    const profileCard = document.createElement('div');
+    profileCard.className = 'me-upgrade-card';
+    const seasonLv = Math.min(10, Math.floor((this.save.seasonXp || 0) / 160));
+    const totalMult = this.save.baseMultiplier + this.getPermanentAlbumBonus();
+    profileCard.innerHTML = `
+      <div>
+        <div class="product-name">👤 ${escapeHtml(this.getEquippedCharacter().name)} · 🛹 ${escapeHtml(this.getEquippedBoard().name)}</div>
+        <div class="card-sub-desc">Best: ${this.save.highScore.toLocaleString()} · Dist: ${Math.floor(this.save.stats.totalDistance).toLocaleString()}m · Mult: x${totalMult} · Season Lv ${seasonLv}</div>
+      </div>
+    `;
+    const backupBtn = document.createElement('button');
+    backupBtn.type = 'button';
+    backupBtn.className = 'pill-action-btn';
+    backupBtn.style.inlineSize = 'auto';
+    backupBtn.textContent = '💾 Backup';
+    backupBtn.addEventListener('click', () => this.els.btnOpenBackup?.click());
+    profileCard.appendChild(backupBtn);
+    list.appendChild(profileCard);
 
     for (const album of COLLECTION_ALBUMS) {
       const { cur, goal } = this._getAlbumProgress(album);
@@ -1680,6 +2769,12 @@ export class UIManager {
         this.save.totalCoins += album.rewardCoins || 0;
         this._persistSave();
         this.refreshAllMenus();
+        this.handlers.onEquipmentChanged?.(
+          this.getEquippedCharacter(),
+          this.getEquippedBoard(),
+          this.save.baseMultiplier,
+          this.getUnlockedPowersForBoard(this.save.equippedBoard)
+        );
         this._renderMeGrid();
         this._showReward(album.icon, `${album.name} Complete!`, album.rewardText);
       });
@@ -1710,14 +2805,145 @@ export class UIManager {
     this.els.meGrid.appendChild(list);
   }
 
-  // --- SHOP (Screenshots 2 & 3) ---
+  // --- SHOP (Screen 3: Characters, Boards, Cosmetics, Offers, Boosts, Currency) ---
   openShop(tab = 'offers') {
     this.audio.playClick();
     this.shopTab = tab;
+    this.shopSelectedKey = null;
+    this._clearShopFeedback();
     this._renderShop();
     if (!this.els.shopDialog.open) {
       this.els.shopDialog.showModal();
     }
+  }
+
+  _clearShopFeedback() {
+    if (this._shopFeedbackTimer) {
+      clearTimeout(this._shopFeedbackTimer);
+      this._shopFeedbackTimer = null;
+    }
+    if (this.els.shopFeedback) {
+      this.els.shopFeedback.hidden = true;
+      this.els.shopFeedback.textContent = '';
+      this.els.shopFeedback.classList.remove('is-success');
+    }
+  }
+
+  _showShopFeedback(message, isSuccess = false) {
+    if (!this.els.shopFeedback) return;
+    if (this._shopFeedbackTimer) clearTimeout(this._shopFeedbackTimer);
+    this.els.shopFeedback.textContent = message;
+    this.els.shopFeedback.classList.toggle('is-success', isSuccess);
+    this.els.shopFeedback.hidden = false;
+    this._shopFeedbackTimer = setTimeout(() => {
+      if (this.els.shopFeedback) this.els.shopFeedback.hidden = true;
+    }, 3600);
+  }
+
+  _checkBalanceOrWarn(coinCost = 0, keyCost = 0, itemName = 'this item') {
+    if (coinCost > 0 && this.save.totalCoins < coinCost) {
+      const missing = coinCost - this.save.totalCoins;
+      this.audio.playError?.() ?? this.audio.playClick();
+      this._showShopFeedback(
+        `Insufficient Coins: need ${missing.toLocaleString()} more 🪙 for ${itemName} (have ${this.save.totalCoins.toLocaleString()} / ${coinCost.toLocaleString()}).`
+      );
+      return false;
+    }
+    if (keyCost > 0 && this.save.keys < keyCost) {
+      const missing = keyCost - this.save.keys;
+      this.audio.playError?.() ?? this.audio.playClick();
+      this._showShopFeedback(
+        `Insufficient Keys: need ${missing.toLocaleString()} more 🔑 for ${itemName} (have ${this.save.keys.toLocaleString()} / ${keyCost.toLocaleString()}).`
+      );
+      return false;
+    }
+    return true;
+  }
+
+  _confirmPurchase({ previewHtml = '', title, desc, coinCost = 0, keyCost = 0, confirmLabel = 'Confirm Purchase', onConfirm }) {
+    if (!this._checkBalanceOrWarn(coinCost, keyCost, title)) return;
+    const costParts = [];
+    const afterParts = [];
+    if (coinCost > 0) {
+      costParts.push(`${coinCost.toLocaleString()} 🪙`);
+      afterParts.push(`${(this.save.totalCoins - coinCost).toLocaleString()} 🪙`);
+    }
+    if (keyCost > 0) {
+      costParts.push(`${keyCost.toLocaleString()} 🔑`);
+      afterParts.push(`${(this.save.keys - keyCost).toLocaleString()} 🔑`);
+    }
+    const costText = costParts.length
+      ? `Cost: ${costParts.join(' + ')} · Remaining: ${afterParts.join(' / ')}`
+      : 'Free Claim';
+
+    const runPurchase = () => {
+      if (!this._checkBalanceOrWarn(coinCost, keyCost, title)) return;
+      onConfirm();
+      this._showShopFeedback(`Purchased ${title}!`, true);
+    };
+
+    if (this.confirmModal) {
+      this.confirmModal.ask({
+        previewHtml,
+        title: `Buy ${title}?`,
+        desc,
+        costText,
+        confirmLabel,
+        onConfirm: runPurchase,
+      });
+    } else {
+      runPurchase();
+    }
+  }
+
+  _filterShopEntries(entries) {
+    const q = (this.els.shopSearchInput?.value || '').trim().toLowerCase();
+    const filter = this.els.shopFilterSelect?.value || 'all';
+    return entries.filter((item) => {
+      if (q) {
+        const hay = `${item.title} ${item.desc} ${item.searchTags || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      if (filter === 'affordable') return !item.owned && !item.insufficient;
+      if (filter === 'owned') return Boolean(item.owned);
+      if (filter === 'locked') return !item.owned;
+      return true;
+    });
+  }
+
+  _renderShopPreview(item) {
+    if (!this.els.shopPreviewCard) return;
+    if (!item) {
+      this.els.shopPreviewCard.hidden = true;
+      this.els.shopPreviewCard.replaceChildren();
+      return;
+    }
+    this.els.shopPreviewCard.hidden = false;
+    this.els.shopPreviewCard.replaceChildren();
+
+    const art = document.createElement('div');
+    art.className = 'shop-preview-art';
+    art.innerHTML = item.visualHtml || item.emoji || '🛍️';
+
+    const meta = document.createElement('div');
+    meta.className = 'shop-preview-meta';
+    meta.innerHTML = `
+      <div class="product-name">${escapeHtml(item.title)}</div>
+      <div class="card-sub-desc">${escapeHtml(item.previewDetail || item.desc)}</div>
+    `;
+
+    const action = document.createElement('button');
+    action.type = 'button';
+    action.className = `pill-action-btn ${item.gold ? 'is-purple' : ''} ${
+      item.insufficient ? 'is-insufficient' : ''
+    } ${item.equipped ? 'is-equipped-btn' : ''}`;
+    action.style.inlineSize = 'auto';
+    action.style.minInlineSize = '106px';
+    action.textContent = item.btnLabel;
+    action.disabled = Boolean(item.disabled);
+    action.addEventListener('click', item.onClick);
+
+    this.els.shopPreviewCard.append(art, meta, action);
   }
 
   _renderShop() {
@@ -1731,13 +2957,9 @@ export class UIManager {
 
     this.els.shopBody.replaceChildren();
 
-    if (this.shopTab === 'offers') {
-      const banner = document.createElement('div');
-      banner.className = 'shop-section-bar';
-      banner.textContent = 'Special Offers';
-      this.els.shopBody.appendChild(banner);
+    const sections = [];
 
-      // Mystery Box Mania progress banner
+    if (this.shopTab === 'offers') {
       const maniaCount = this.save.stats.boxesOpened % 10;
       const mania = document.createElement('div');
       mania.className = 'shop-mania-banner';
@@ -1750,240 +2972,579 @@ export class UIManager {
       `;
       this.els.shopBody.appendChild(mania);
 
-      const grid3 = document.createElement('div');
-      grid3.className = 'shop-cards-3';
-
-      // Daily Gift
       const dailyReady = this._isDailyGiftReady();
-      grid3.appendChild(
-        this._makeShopCard({
-          emoji: '🎁',
-          title: 'Daily Gift',
-          desc: dailyReady ? 'Free bonus pack!' : 'Ready again soon',
-          gold: true,
-          btnLabel: dailyReady ? 'CLAIM FREE' : 'CLAIMED',
-          disabled: !dailyReady,
-          onClick: () => this._claimDailyGift(),
-        })
-      );
-
-      // Mystery Box (500 Coins)
-      grid3.appendChild(
-        this._makeShopCard({
-          emoji: '📦',
-          title: 'Mystery Box',
-          desc: 'Coins, Boards & Boosts',
-          popular: true,
-          btnLabel: `${SHOP_PACKS.mysteryBoxCost} 🪙`,
-          disabled: this.save.totalCoins < SHOP_PACKS.mysteryBoxCost,
-          onClick: () => this._openMysteryBox('coin'),
-        })
-      );
-
-      // Token Box (6 Keys)
-      grid3.appendChild(
-        this._makeShopCard({
-          emoji: '🗝️',
-          title: 'Token Box',
-          desc: 'Big jackpots & Boosts',
-          btnLabel: `${SHOP_PACKS.tokenBoxCost} 🔑`,
-          disabled: this.save.keys < SHOP_PACKS.tokenBoxCost,
-          onClick: () => this._openMysteryBox('key'),
-        })
-      );
-
-      this.els.shopBody.appendChild(grid3);
-
-      // Surfer Bundle
-      const bundleHeader = document.createElement('div');
-      bundleHeader.className = 'shop-section-bar';
-      bundleHeader.textContent = 'Surfer Pack Bundle';
-      this.els.shopBody.appendChild(bundleHeader);
-
-      const bundleGrid = document.createElement('div');
-      bundleGrid.className = 'shop-cards-3';
-      bundleGrid.appendChild(
-        this._makeShopCard({
-          emoji: '🎒',
-          title: 'Surfer Pack',
-          desc: '5 Boards + 2 Boosts + 1 Headstart',
-          popular: true,
-          btnLabel: '1,400 🪙',
-          disabled: this.save.totalCoins < 1400,
-          onClick: () => {
-            if (this.save.totalCoins < 1400) return;
-            this.save.totalCoins -= 1400;
-            this.save.hoverboards += 5;
-            this.save.scoreBoosters += 2;
-            this.save.headstarts += 1;
-            this._persistSave();
-            this._renderShop();
-            this._showReward('🎒', 'Surfer Pack Opened!', '+5 Hoverboards, +2 Score Boosters, and +1 Headstart!');
+      sections.push({
+        heading: 'Special Offers',
+        items: [
+          {
+            key: 'offer:daily',
+            emoji: '🎁',
+            title: 'Daily Gift',
+            desc: dailyReady ? 'Free bonus pack!' : 'Ready again soon',
+            previewDetail: 'Grants +600 Coins, +2 Keys, and +2 Hoverboards every day.',
+            gold: true,
+            owned: !dailyReady,
+            btnLabel: dailyReady ? 'CLAIM FREE' : 'CLAIMED',
+            disabled: !dailyReady,
+            onClick: () => this._claimDailyGift(),
           },
-        })
-      );
-      this.els.shopBody.appendChild(bundleGrid);
+          {
+            key: 'offer:mystery',
+            emoji: '📦',
+            title: 'Mystery Box',
+            desc: 'Coins, Boards & Boosts',
+            previewDetail: 'Roll for +900 Coins, +3 Hoverboards, +2 Keys & Runner Tokens.',
+            popular: true,
+            insufficient: this.save.totalCoins < SHOP_PACKS.mysteryBoxCost,
+            btnLabel: `${SHOP_PACKS.mysteryBoxCost} 🪙`,
+            onClick: () =>
+              this._confirmPurchase({
+                previewHtml: '📦',
+                title: 'Mystery Box',
+                desc: 'Contains random Coins, Boards, Boosters, and Runner Tokens.',
+                coinCost: SHOP_PACKS.mysteryBoxCost,
+                onConfirm: () => this._openMysteryBox('coin'),
+              }),
+          },
+          {
+            key: 'offer:tokenbox',
+            emoji: '🗝️',
+            title: 'Token Box',
+            desc: 'Big jackpots & Tokens',
+            previewDetail: 'High-tier box with +3 Runner Tokens and jackpot Coin/Board rolls.',
+            insufficient: this.save.keys < SHOP_PACKS.tokenBoxCost,
+            btnLabel: `${SHOP_PACKS.tokenBoxCost} 🔑`,
+            onClick: () =>
+              this._confirmPurchase({
+                previewHtml: '🗝️',
+                title: 'Token Box',
+                desc: 'Guaranteed +3 Runner Tokens plus big Coin or Hoverboard drops.',
+                keyCost: SHOP_PACKS.tokenBoxCost,
+                onConfirm: () => this._openMysteryBox('key'),
+              }),
+          },
+          {
+            key: 'offer:surferpack',
+            emoji: '🎒',
+            title: 'Surfer Pack',
+            desc: '5 Boards + 2 Boosts + 1 Headstart',
+            previewDetail: 'Complete starter run bundle: 5 Hoverboards, 2x +5x Score, 1 Headstart.',
+            popular: true,
+            insufficient: this.save.totalCoins < 1400,
+            btnLabel: '1,400 🪙',
+            onClick: () =>
+              this._confirmPurchase({
+                previewHtml: '🎒',
+                title: 'Surfer Pack',
+                desc: '+5 Hoverboards, +2 Score Boosters, and +1 Headstart.',
+                coinCost: 1400,
+                onConfirm: () => {
+                  this.save.totalCoins -= 1400;
+                  this.save.hoverboards += 5;
+                  this.save.scoreBoosters += 2;
+                  this.save.headstarts += 1;
+                  this._persistSave();
+                  this._renderShop();
+                  this.refreshAllMenus();
+                  this._showReward('🎒', 'Surfer Pack Opened!', '+5 Hoverboards, +2 Score Boosters, and +1 Headstart!');
+                },
+              }),
+          },
+        ],
+      });
+    } else if (this.shopTab === 'characters') {
+      sections.push({
+        heading: 'Playable Runners',
+        items: CHARACTERS.map((c) => {
+          const owned = this.save.ownedCharacters.includes(c.id);
+          const equipped = this.save.equippedCharacter === c.id;
+          const tokensHave = this.save.characterTokens?.[c.id] || 0;
+          const tokenReady = !owned && c.tokenCost > 0 && tokensHave >= c.tokenCost;
+          const resolved = resolveCharacterAppearance(c, this.save.equippedOutfits?.[c.id] || 'default');
+          const visualHtml = renderCharacterThumbSvg(resolved);
+          const coinCost = !owned && !tokenReady && c.priceKeys <= 0 ? c.priceCoins : 0;
+          const keyCost = !owned && !tokenReady && c.priceKeys > 0 ? c.priceKeys : 0;
+          const insufficient = !owned && !tokenReady && (coinCost > 0 ? this.save.totalCoins < coinCost : this.save.keys < keyCost);
+
+          return {
+            key: `char:${c.id}`,
+            visualHtml,
+            title: c.name,
+            desc: `${(c.idleStyle || 'hero').toUpperCase()} Stance · ${(c.outfits?.length || 1)} Outfits`,
+            previewDetail: c.bio || `${c.name} — Stance ${(c.idleStyle || 'hero').toUpperCase()}.`,
+            searchTags: `${c.idleStyle || ''} ${c.outfits?.map((o) => o.name).join(' ') || ''}`,
+            owned,
+            equipped,
+            insufficient,
+            btnLabel: equipped
+              ? 'EQUIPPED ✓'
+              : owned
+                ? 'EQUIP'
+                : tokenReady
+                  ? `CLAIM ${tokensHave}/${c.tokenCost}`
+                  : keyCost > 0
+                    ? `${keyCost} 🔑`
+                    : `${coinCost.toLocaleString()} 🪙`,
+            disabled: equipped,
+            onClick: () => {
+              if (equipped) return;
+              if (owned) {
+                this.save.equippedCharacter = c.id;
+                this._persistSave();
+                this.audio.playClick();
+                this._renderShop();
+                this.refreshAllMenus();
+                this._showShopFeedback(`${c.name} equipped!`, true);
+                return;
+              }
+              if (tokenReady) {
+                this.save.characterTokens[c.id] = tokensHave - c.tokenCost;
+                this.save.ownedCharacters.push(c.id);
+                this.save.equippedCharacter = c.id;
+                this._persistSave();
+                this.audio.playReward();
+                this._renderShop();
+                this.refreshAllMenus();
+                this._showShopFeedback(`Unlocked & equipped ${c.name} via Tokens!`, true);
+                return;
+              }
+              this._confirmPurchase({
+                previewHtml: visualHtml,
+                title: c.name,
+                desc: `Unlock runner ${c.name} and equip immediately.`,
+                coinCost,
+                keyCost,
+                onConfirm: () => {
+                  this.save.totalCoins -= coinCost;
+                  this.save.keys -= keyCost;
+                  this.save.ownedCharacters.push(c.id);
+                  this.save.equippedCharacter = c.id;
+                  this._persistSave();
+                  this.audio.playReward();
+                  this._renderShop();
+                  this.refreshAllMenus();
+                },
+              });
+            },
+          };
+        }),
+      });
+    } else if (this.shopTab === 'boards') {
+      sections.push({
+        heading: 'Hoverboards & Perks',
+        items: BOARDS.map((b) => {
+          const owned = this.save.ownedBoards.includes(b.id);
+          const equipped = this.save.equippedBoard === b.id;
+          const visualHtml = renderBoardThumbSvg(b);
+          const coinCost = !owned && b.priceKeys <= 0 ? b.priceCoins : 0;
+          const keyCost = !owned && b.priceKeys > 0 ? b.priceKeys : 0;
+          const insufficient = !owned && (keyCost > 0 ? this.save.keys < keyCost : this.save.totalCoins < coinCost);
+          const perksText = b.abilities
+            .map((a) => `${BOARD_ABILITIES[a.id]?.icon || '★'} ${BOARD_ABILITIES[a.id]?.name || a.id}`)
+            .join(' · ');
+
+          return {
+            key: `board:${b.id}`,
+            visualHtml,
+            title: b.name,
+            desc: perksText || 'Stylish Hoverboard',
+            previewDetail: `${b.name} — Unlockable board abilities: ${perksText || 'Classic glide'}.`,
+            searchTags: perksText,
+            owned,
+            equipped,
+            insufficient,
+            btnLabel: equipped
+              ? 'EQUIPPED ✓'
+              : owned
+                ? 'EQUIP'
+                : keyCost > 0
+                  ? `${keyCost} 🔑`
+                  : `${coinCost.toLocaleString()} 🪙`,
+            disabled: equipped,
+            onClick: () => {
+              if (equipped) return;
+              if (owned) {
+                this.save.equippedBoard = b.id;
+                this._persistSave();
+                this.audio.playClick();
+                this._renderShop();
+                this.refreshAllMenus();
+                this._showShopFeedback(`${b.name} equipped!`, true);
+                return;
+              }
+              this._confirmPurchase({
+                previewHtml: visualHtml,
+                title: b.name,
+                desc: `Unlock ${b.name} hoverboard (${perksText || 'Standard'}) and equip now.`,
+                coinCost,
+                keyCost,
+                onConfirm: () => {
+                  this.save.totalCoins -= coinCost;
+                  this.save.keys -= keyCost;
+                  this.save.ownedBoards.push(b.id);
+                  this.save.equippedBoard = b.id;
+                  this._persistSave();
+                  this.audio.playReward();
+                  this._renderShop();
+                  this.refreshAllMenus();
+                },
+              });
+            },
+          };
+        }),
+      });
+    } else if (this.shopTab === 'cosmetics') {
+      const outfitEntries = [];
+      for (const c of CHARACTERS) {
+        const charOwned = this.save.ownedCharacters.includes(c.id);
+        const unlockedList = this.save.unlockedOutfits?.[c.id] || ['default'];
+        const equippedId = this.save.equippedOutfits?.[c.id] || 'default';
+        for (const o of c.outfits || []) {
+          if (o.freeDefault) continue;
+          const owned = unlockedList.includes(o.id);
+          const equipped = charOwned && this.save.equippedCharacter === c.id && equippedId === o.id;
+          const resolved = resolveCharacterAppearance(c, o.id);
+          const visualHtml = renderCharacterThumbSvg(resolved);
+          const keyCost = owned ? 0 : o.priceKeys;
+          const insufficient = !owned && this.save.keys < keyCost;
+
+          outfitEntries.push({
+            key: `cosmetic:${c.id}:${o.id}`,
+            visualHtml,
+            title: `${o.name}`,
+            desc: `${c.name} Outfit · ${(o.idleStyle || c.idleStyle || 'hero').toUpperCase()}`,
+            previewDetail: `Cosmetic outfit for ${c.name}. ${charOwned ? 'Ready to unlock & wear.' : `Requires ${c.name} first.`}`,
+            searchTags: `${c.name} ${o.idleStyle || ''} outfit skin`,
+            owned,
+            equipped,
+            insufficient,
+            btnLabel: equipped ? 'EQUIPPED ✓' : owned ? 'EQUIP' : `${keyCost} 🔑`,
+            disabled: equipped,
+            onClick: () => {
+              if (equipped) return;
+              if (!charOwned) {
+                this.audio.playClick();
+                this._showShopFeedback(`Unlock runner ${c.name} first in the Characters tab to wear ${o.name}!`);
+                return;
+              }
+              if (owned) {
+                if (!this.save.equippedOutfits) this.save.equippedOutfits = {};
+                this.save.equippedCharacter = c.id;
+                this.save.equippedOutfits[c.id] = o.id;
+                this._persistSave();
+                this.audio.playClick();
+                this._renderShop();
+                this.refreshAllMenus();
+                this._showShopFeedback(`Equipped ${o.name} on ${c.name}!`, true);
+                return;
+              }
+              this._confirmPurchase({
+                previewHtml: visualHtml,
+                title: `${o.name} (${c.name})`,
+                desc: `Unlock cosmetic outfit ${o.name} for ${c.name} with custom stance.`,
+                keyCost,
+                onConfirm: () => {
+                  this.save.keys -= keyCost;
+                  if (!this.save.unlockedOutfits) this.save.unlockedOutfits = {};
+                  if (!this.save.unlockedOutfits[c.id]) this.save.unlockedOutfits[c.id] = ['default'];
+                  this.save.unlockedOutfits[c.id].push(o.id);
+                  if (!this.save.equippedOutfits) this.save.equippedOutfits = {};
+                  this.save.equippedOutfits[c.id] = o.id;
+                  this.save.equippedCharacter = c.id;
+                  this._persistSave();
+                  this.audio.playReward();
+                  this._renderShop();
+                  this.refreshAllMenus();
+                },
+              });
+            },
+          });
+        }
+      }
+      sections.push({
+        heading: 'Runner Outfits & Cosmetics',
+        items: outfitEntries,
+      });
+    } else if (this.shopTab === 'boosts') {
+      sections.push({
+        heading: 'Hoverboards & Run Boosts',
+        items: [
+          {
+            key: 'boost:board1',
+            emoji: '🛹',
+            title: 'Hoverboard',
+            desc: '1-hit crash shield',
+            previewDetail: 'Activates mid-run via Double-Tap, Shift, or E to absorb a collision.',
+            insufficient: this.save.totalCoins < SHOP_PACKS.boardSingleCost,
+            btnLabel: `${SHOP_PACKS.boardSingleCost} 🪙`,
+            onClick: () =>
+              this._confirmPurchase({
+                previewHtml: '🛹',
+                title: '1x Hoverboard',
+                desc: 'Add +1 Hoverboard charge to your inventory.',
+                coinCost: SHOP_PACKS.boardSingleCost,
+                onConfirm: () => this._buyItem(SHOP_PACKS.boardSingleCost, 0, () => { this.save.hoverboards += 1; }),
+              }),
+          },
+          {
+            key: 'boost:board5',
+            emoji: '🛹✨',
+            title: '5x Hoverboards',
+            desc: 'Save 250 Coins!',
+            previewDetail: 'Stock up with 5 Hoverboard shield charges at a discount.',
+            popular: true,
+            insufficient: this.save.totalCoins < SHOP_PACKS.boardFiveCost,
+            btnLabel: `${SHOP_PACKS.boardFiveCost.toLocaleString()} 🪙`,
+            onClick: () =>
+              this._confirmPurchase({
+                previewHtml: '🛹✨',
+                title: '5x Hoverboards',
+                desc: 'Add +5 Hoverboard charges (save 250 Coins).',
+                coinCost: SHOP_PACKS.boardFiveCost,
+                onConfirm: () => this._buyItem(SHOP_PACKS.boardFiveCost, 0, () => { this.save.hoverboards += 5; }),
+              }),
+          },
+          {
+            key: 'boost:score5x',
+            emoji: '⭐',
+            title: '+5x Score',
+            desc: `Owned: ${this.save.scoreBoosters} (+5x/run)`,
+            previewDetail: 'Pre-run booster adding +5 to your Score Multiplier for the entire run.',
+            insufficient: this.save.totalCoins < SHOP_PACKS.scoreBoosterCost,
+            btnLabel: `${SHOP_PACKS.scoreBoosterCost} 🪙`,
+            onClick: () =>
+              this._confirmPurchase({
+                previewHtml: '⭐',
+                title: '+5x Score Booster',
+                desc: 'Add +1 Score Booster for your next run.',
+                coinCost: SHOP_PACKS.scoreBoosterCost,
+                onConfirm: () => this._buyItem(SHOP_PACKS.scoreBoosterCost, 0, () => { this.save.scoreBoosters += 1; }),
+              }),
+          },
+          {
+            key: 'boost:headstart',
+            emoji: '🚀',
+            title: 'Headstart',
+            desc: `Owned: ${this.save.headstarts} (Rocket start)`,
+            previewDetail: 'Blast forward 450m in sky flight right at the start of any run.',
+            insufficient: this.save.totalCoins < SHOP_PACKS.headstartCost,
+            btnLabel: `${SHOP_PACKS.headstartCost} 🪙`,
+            onClick: () =>
+              this._confirmPurchase({
+                previewHtml: '🚀',
+                title: 'Headstart',
+                desc: 'Add +1 Headstart jet launch charge.',
+                coinCost: SHOP_PACKS.headstartCost,
+                onConfirm: () => this._buyItem(SHOP_PACKS.headstartCost, 0, () => { this.save.headstarts += 1; }),
+              }),
+          },
+        ],
+      });
+    } else {
+      // currency ('Coins & Keys')
+      sections.push({
+        heading: 'Keys & Starter Stash',
+        items: [
+          {
+            key: 'cur:starter',
+            emoji: '🎉',
+            title: 'Starter Stash',
+            desc: '+1,500 Coins & +5 Keys',
+            previewDetail: 'One-time welcome vault drop for new Metro Rush runners.',
+            gold: true,
+            owned: this.save.welcomeBonusClaimed,
+            btnLabel: this.save.welcomeBonusClaimed ? 'CLAIMED' : 'FREE GIFT',
+            disabled: this.save.welcomeBonusClaimed,
+            onClick: () => {
+              if (this.save.welcomeBonusClaimed) return;
+              this.save.welcomeBonusClaimed = true;
+              this.save.totalCoins += 1500;
+              this.save.keys += 5;
+              this._persistSave();
+              this._renderShop();
+              this.refreshAllMenus();
+              this._showReward('🎉', 'Starter Stash!', '+1,500 Coins and +5 Keys added!');
+            },
+          },
+          {
+            key: 'cur:keys3',
+            emoji: '🔑',
+            title: '3 Keys Pack',
+            desc: 'Unlock outfits & board powers',
+            insufficient: this.save.totalCoins < 1500,
+            btnLabel: '1,500 🪙',
+            onClick: () =>
+              this._confirmPurchase({
+                previewHtml: '🔑',
+                title: '3 Keys Pack',
+                desc: 'Convert 1,500 Coins into +3 Keys.',
+                coinCost: 1500,
+                onConfirm: () => this._buyItem(1500, 0, () => { this.save.keys += 3; }),
+              }),
+          },
+          {
+            key: 'cur:keys10',
+            emoji: '🗝️',
+            title: '10 Keys Pouch',
+            desc: 'Best Key value!',
+            popular: true,
+            insufficient: this.save.totalCoins < 4200,
+            btnLabel: '4,200 🪙',
+            onClick: () =>
+              this._confirmPurchase({
+                previewHtml: '🗝️',
+                title: '10 Keys Pouch',
+                desc: 'Convert 4,200 Coins into +10 Keys.',
+                coinCost: 4200,
+                onConfirm: () => this._buyItem(4200, 0, () => { this.save.keys += 10; }),
+              }),
+          },
+        ],
+      });
+
+      sections.push({
+        heading: 'Coins Vault',
+        items: [
+          {
+            key: 'cur:coins1200',
+            emoji: '🪙',
+            title: '1,200 Coins',
+            desc: 'Trade 3 Keys',
+            insufficient: this.save.keys < 3,
+            btnLabel: '3 🔑',
+            onClick: () =>
+              this._confirmPurchase({
+                previewHtml: '🪙',
+                title: '1,200 Coins',
+                desc: 'Trade 3 Keys for +1,200 Coins.',
+                keyCost: 3,
+                onConfirm: () => this._buyItem(0, 3, () => { this.save.totalCoins += 1200; }),
+              }),
+          },
+          {
+            key: 'cur:coins4500',
+            emoji: '💰',
+            title: '4,500 Coins',
+            desc: 'Trade 10 Keys',
+            popular: true,
+            insufficient: this.save.keys < 10,
+            btnLabel: '10 🔑',
+            onClick: () =>
+              this._confirmPurchase({
+                previewHtml: '💰',
+                title: '4,500 Coins',
+                desc: 'Trade 10 Keys for +4,500 Coins.',
+                keyCost: 10,
+                onConfirm: () => this._buyItem(0, 10, () => { this.save.totalCoins += 4500; }),
+              }),
+          },
+        ],
+      });
+    }
+
+    const filteredSections = sections
+      .map((sec) => ({ heading: sec.heading, items: this._filterShopEntries(sec.items) }))
+      .filter((sec) => sec.items.length > 0);
+
+    const allVisibleItems = filteredSections.flatMap((sec) => sec.items);
+    const activePreviewItem =
+      allVisibleItems.find((i) => i.key === this.shopSelectedKey) || allVisibleItems[0] || null;
+    if (activePreviewItem && !this.shopSelectedKey) {
+      this.shopSelectedKey = activePreviewItem.key;
+    }
+    this._renderShopPreview(activePreviewItem);
+
+    if (allVisibleItems.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'shop-empty-state';
+      empty.innerHTML = '<div>No items match your current search or filter.</div>';
+      const resetBtn = document.createElement('button');
+      resetBtn.type = 'button';
+      resetBtn.className = 'pill-action-btn';
+      resetBtn.style.inlineSize = 'auto';
+      resetBtn.textContent = 'Reset Filters';
+      resetBtn.addEventListener('click', () => {
+        if (this.els.shopSearchInput) this.els.shopSearchInput.value = '';
+        if (this.els.shopFilterSelect) this.els.shopFilterSelect.value = 'all';
+        this._renderShop();
+      });
+      empty.appendChild(resetBtn);
+      this.els.shopBody.appendChild(empty);
       return;
     }
 
-    if (this.shopTab === 'boosts') {
-      const h = document.createElement('div');
-      h.className = 'shop-section-bar';
-      h.textContent = 'Hoverboards & Run Boosts';
-      this.els.shopBody.appendChild(h);
+    for (const sec of filteredSections) {
+      const bar = document.createElement('div');
+      bar.className = 'shop-section-bar';
+      bar.textContent = sec.heading;
+      this.els.shopBody.appendChild(bar);
 
       const grid = document.createElement('div');
       grid.className = 'shop-cards-3';
-      grid.append(
-        this._makeShopCard({
-          emoji: '🛹',
-          title: 'Hoverboard',
-          desc: '1-hit crash shield',
-          btnLabel: `${SHOP_PACKS.boardSingleCost} 🪙`,
-          disabled: this.save.totalCoins < SHOP_PACKS.boardSingleCost,
-          onClick: () => this._buyItem(SHOP_PACKS.boardSingleCost, 0, () => {
-            this.save.hoverboards += 1;
-          }),
-        }),
-        this._makeShopCard({
-          emoji: '🛹✨',
-          title: '5x Hoverboards',
-          desc: 'Save 250 Coins!',
-          popular: true,
-          btnLabel: `${SHOP_PACKS.boardFiveCost.toLocaleString()} 🪙`,
-          disabled: this.save.totalCoins < SHOP_PACKS.boardFiveCost,
-          onClick: () => this._buyItem(SHOP_PACKS.boardFiveCost, 0, () => {
-            this.save.hoverboards += 5;
-          }),
-        }),
-        this._makeShopCard({
-          emoji: '⭐',
-          title: '+5x Score',
-          desc: `Owned: ${this.save.scoreBoosters} (+5x/run)`,
-          btnLabel: `${SHOP_PACKS.scoreBoosterCost} 🪙`,
-          disabled: this.save.totalCoins < SHOP_PACKS.scoreBoosterCost,
-          onClick: () => this._buyItem(SHOP_PACKS.scoreBoosterCost, 0, () => {
-            this.save.scoreBoosters += 1;
-          }),
-        }),
-        this._makeShopCard({
-          emoji: '🚀',
-          title: 'Headstart',
-          desc: `Owned: ${this.save.headstarts} (Rocket start)`,
-          btnLabel: `${SHOP_PACKS.headstartCost} 🪙`,
-          disabled: this.save.totalCoins < SHOP_PACKS.headstartCost,
-          onClick: () => this._buyItem(SHOP_PACKS.headstartCost, 0, () => {
-            this.save.headstarts += 1;
-          }),
-        })
-      );
+      for (const item of sec.items) {
+        grid.appendChild(
+          this._makeShopCard({
+            ...item,
+            selected: item.key === activePreviewItem?.key,
+            onSelect: () => {
+              this.audio.playClick();
+              this.shopSelectedKey = item.key;
+              this._renderShop();
+            },
+          })
+        );
+      }
       this.els.shopBody.appendChild(grid);
-      return;
     }
-
-    // Coins & Keys Exchange (Screenshot 3 style)
-    const keysBar = document.createElement('div');
-    keysBar.className = 'shop-section-bar';
-    keysBar.textContent = 'Keys & Starter Stash';
-    this.els.shopBody.appendChild(keysBar);
-
-    const kGrid = document.createElement('div');
-    kGrid.className = 'shop-cards-3';
-    kGrid.append(
-      this._makeShopCard({
-        emoji: '🎉',
-        title: 'Starter Stash',
-        desc: '+1,500 Coins & +5 Keys',
-        gold: true,
-        btnLabel: this.save.welcomeBonusClaimed ? 'CLAIMED' : 'FREE GIFT',
-        disabled: this.save.welcomeBonusClaimed,
-        onClick: () => {
-          if (this.save.welcomeBonusClaimed) return;
-          this.save.welcomeBonusClaimed = true;
-          this.save.totalCoins += 1500;
-          this.save.keys += 5;
-          this._persistSave();
-          this._renderShop();
-          this._showReward('🎉', 'Starter Stash!', '+1,500 Coins and +5 Keys added!');
-        },
-      }),
-      this._makeShopCard({
-        emoji: '🔑',
-        title: '3 Keys Pack',
-        desc: 'Unlock board powers',
-        btnLabel: '1,500 🪙',
-        disabled: this.save.totalCoins < 1500,
-        onClick: () => this._buyItem(1500, 0, () => {
-          this.save.keys += 3;
-        }),
-      }),
-      this._makeShopCard({
-        emoji: '🗝️',
-        title: '10 Keys Pouch',
-        desc: 'Best Key value!',
-        popular: true,
-        btnLabel: '4,200 🪙',
-        disabled: this.save.totalCoins < 4200,
-        onClick: () => this._buyItem(4200, 0, () => {
-          this.save.keys += 10;
-        }),
-      })
-    );
-    this.els.shopBody.appendChild(kGrid);
-
-    const coinsBar = document.createElement('div');
-    coinsBar.className = 'shop-section-bar';
-    coinsBar.textContent = 'Coins Vault';
-    this.els.shopBody.appendChild(coinsBar);
-
-    const cGrid = document.createElement('div');
-    cGrid.className = 'shop-cards-3';
-    cGrid.append(
-      this._makeShopCard({
-        emoji: '🪙',
-        title: '1,200 Coins',
-        desc: 'Trade 3 Keys',
-        btnLabel: '3 🔑',
-        disabled: this.save.keys < 3,
-        onClick: () => this._buyItem(0, 3, () => {
-          this.save.totalCoins += 1200;
-        }),
-      }),
-      this._makeShopCard({
-        emoji: '💰',
-        title: '4,500 Coins',
-        desc: 'Trade 10 Keys',
-        popular: true,
-        btnLabel: '10 🔑',
-        disabled: this.save.keys < 10,
-        onClick: () => this._buyItem(0, 10, () => {
-          this.save.totalCoins += 4500;
-        }),
-      })
-    );
-    this.els.shopBody.appendChild(cGrid);
   }
 
-  _makeShopCard({ emoji, title, desc, gold = false, popular = false, btnLabel, disabled, onClick }) {
+  _makeShopCard({
+    visualHtml,
+    emoji,
+    title,
+    desc,
+    gold = false,
+    popular = false,
+    selected = false,
+    equipped = false,
+    insufficient = false,
+    btnLabel,
+    disabled,
+    onSelect,
+    onClick,
+  }) {
     const card = document.createElement('div');
-    card.className = `sunburst-card ${gold ? 'is-gold' : ''} ${popular ? 'is-popular' : ''}`;
+    card.className = `sunburst-card ${gold ? 'is-gold' : ''} ${popular ? 'is-popular' : ''} ${
+      selected ? 'is-selected-preview' : ''
+    }`;
     card.innerHTML = `
-      <div class="card-emoji-hero" aria-hidden="true">${emoji}</div>
-      <div class="card-label-outline">${title}</div>
-      <div class="card-sub-desc">${desc}</div>
+      <div class="card-emoji-hero" aria-hidden="true">${visualHtml || emoji || '🛍️'}</div>
+      <div class="card-label-outline">${escapeHtml(title)}</div>
+      <div class="card-sub-desc">${escapeHtml(desc)}</div>
     `;
+    if (onSelect) {
+      card.addEventListener('click', (e) => {
+        if (e.target.closest('button')) return;
+        onSelect();
+      });
+    }
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = `pill-action-btn ${gold ? 'is-purple' : ''}`;
+    btn.className = `pill-action-btn ${gold ? 'is-purple' : ''} ${
+      insufficient ? 'is-insufficient' : ''
+    } ${equipped ? 'is-equipped-btn' : ''}`;
     btn.textContent = btnLabel;
-    btn.disabled = disabled;
-    btn.addEventListener('click', onClick);
+    btn.disabled = Boolean(disabled);
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      onClick();
+    });
     card.appendChild(btn);
     return card;
   }
 
   _buyItem(coinCost, keyCost, applyFn) {
-    if (this.save.totalCoins < coinCost || this.save.keys < keyCost) return;
+    if (!this._checkBalanceOrWarn(coinCost, keyCost, 'this purchase')) return;
     this.save.totalCoins -= coinCost;
     this.save.keys -= keyCost;
     applyFn();
@@ -2088,6 +3649,14 @@ export class UIManager {
       }
     }
 
+    recordRewardHistory(this.save, {
+      source: 'box',
+      icon,
+      title,
+      rewardText: desc,
+      xp: 35,
+    });
+    this._evaluateAndNotifyAchievements({ inRun: false });
     this._persistSave();
     if (this.els.shopDialog.open) this._renderShop();
     this.refreshAllMenus();
@@ -2105,27 +3674,215 @@ export class UIManager {
   }
 
   // --- MISSIONS & EVENTS ---
-  openMissions() {
+  openMissions(tab = null) {
     this.audio.playClick();
+    if (tab) this.missionTab = tab;
+    this._renderMissionsContent();
+    if (!this.els.missionsDialog.open) {
+      this.els.missionsDialog.showModal();
+    }
+  }
+
+  _renderMissionsContent(justClaimedId = null) {
     this.els.missionsMultVal.textContent = String(
       this.save.baseMultiplier + this.getPermanentAlbumBonus()
     );
+    this.els.missionTabButtons.forEach((btn) => {
+      btn.setAttribute('aria-selected', String((btn.dataset.missionTab || 'daily') === this.missionTab));
+    });
     this.els.missionsList.replaceChildren();
+
+    if (this.missionTab === 'weekly') {
+      const weekly = this.save.weeklyMissions || [];
+      const doneCount = weekly.filter((m) => m.completed).length;
+      const claimableCount = weekly.filter((m) => m.completed && !m.claimed).length;
+
+      const banner = document.createElement('div');
+      banner.className = 'mission-set-banner';
+      banner.innerHTML = `
+        <div>
+          <div style="font-weight:900;font-size:0.92rem;">Weekly Challenges (${doneCount}/${weekly.length})</div>
+          <div class="card-sub-desc">Resets every Monday · ${claimableCount > 0 ? `${claimableCount} reward(s) ready to claim!` : 'Complete goals for Keys, Coins & Season XP'}</div>
+        </div>
+        <div style="font-size:1.55rem;" aria-hidden="true">📅</div>
+      `;
+      this.els.missionsList.appendChild(banner);
+
+      for (const m of weekly) {
+        const card = document.createElement('div');
+        const animClass = justClaimedId === m.id && m.claimed ? 'is-just-claimed' : '';
+        card.className = `mission-card ${m.completed ? 'is-completed' : ''} ${animClass}`;
+        const pct = Math.min(m.target, m.progress);
+        card.innerHTML = `
+          <div class="mission-top">
+            <span>${m.claimed ? '🌟' : m.completed ? '✅' : '🗓️'} ${escapeHtml(m.label)}</span>
+            <span>${Math.floor(pct).toLocaleString()} / ${m.target.toLocaleString()}</span>
+          </div>
+          <progress class="mission-progress" max="${m.target}" value="${pct}"></progress>
+        `;
+
+        const foot = document.createElement('div');
+        foot.className = 'mission-reward-chips';
+        foot.innerHTML = `
+          <div class="mission-reward-tags">
+            <span class="reward-preview-pill">+${m.rewardCoins.toLocaleString()} 🪙</span>
+            <span class="reward-preview-pill">+${m.rewardKeys} 🔑</span>
+            <span class="reward-preview-pill">+${m.rewardXp} XP</span>
+          </div>
+        `;
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'pill-action-btn';
+        btn.style.inlineSize = 'auto';
+        const ready = m.completed && !m.claimed;
+        btn.textContent = m.claimed ? 'CLAIMED ✓' : ready ? 'CLAIM REWARD' : `${Math.floor((pct / m.target) * 100)}%`;
+        btn.disabled = !ready;
+        btn.addEventListener('click', () => {
+          if (!ready) return;
+          m.claimed = true;
+          this.save.totalCoins += m.rewardCoins;
+          this.save.keys += m.rewardKeys;
+          const dedupKey = `weekly:${this.save.weeklyWeekKey || getWeekStartKey()}:${m.id}`;
+          recordRewardHistory(this.save, {
+            dedupKey: `hist:${dedupKey}`,
+            source: 'weekly',
+            icon: '📅',
+            title: `Weekly: ${m.label}`,
+            rewardText: `+${m.rewardCoins.toLocaleString()} 🪙 · +${m.rewardKeys} 🔑 · +${m.rewardXp} XP`,
+            coins: m.rewardCoins,
+            keys: m.rewardKeys,
+            xp: m.rewardXp,
+          });
+          this.grantSeasonXp(m.rewardXp, 'weekly', dedupKey);
+          this._evaluateAndNotifyAchievements({ inRun: false });
+          this._persistSave();
+          this.audio.playReward();
+          this.refreshAllMenus();
+          this._renderMissionsContent(m.id);
+        });
+        foot.appendChild(btn);
+        card.appendChild(foot);
+        this.els.missionsList.appendChild(card);
+      }
+      return;
+    }
+
+    // Daily Challenges (4 rotating challenges: coins, distance, missions, near-miss)
+    ensureProgressionState(this.save);
+    const dcItems = this.save.dailyChallenges?.items || [];
+    const dcDoneCount = dcItems.filter((c) => c.completed).length;
+    const dcBanner = document.createElement('div');
+    dcBanner.className = 'mission-set-banner';
+    dcBanner.innerHTML = `
+      <div>
+        <div style="font-weight:900;font-size:0.92rem;">Daily Challenges (${dcDoneCount}/${dcItems.length})</div>
+        <div class="card-sub-desc">Resets daily (${escapeHtml(this.save.dailyChallenges?.dateKey || '')}) · Claim Coins, Keys &amp; Player XP!</div>
+      </div>
+      <div style="font-size:1.55rem;" aria-hidden="true">⚡</div>
+    `;
+    this.els.missionsList.appendChild(dcBanner);
+
+    const dcWrap = document.createElement('div');
+    dcWrap.className = 'daily-challenges-section';
+    for (const ch of dcItems) {
+      const card = document.createElement('div');
+      const animClass = justClaimedId === ch.id && ch.claimed ? 'is-just-claimed' : '';
+      card.className = `mission-card ${ch.completed ? 'is-completed' : ''} ${animClass}`;
+      const pct = Math.min(ch.goal, ch.progress || 0);
+      card.innerHTML = `
+        <div class="mission-top">
+          <span>${ch.claimed ? '🌟' : ch.completed ? '✅' : ch.icon} ${escapeHtml(ch.title)}</span>
+          <span>${Math.floor(pct).toLocaleString()} / ${ch.goal.toLocaleString()}</span>
+        </div>
+        <div class="card-sub-desc">${escapeHtml(ch.desc)}</div>
+        <progress class="mission-progress" max="${ch.goal}" value="${pct}"></progress>
+      `;
+
+      const foot = document.createElement('div');
+      foot.className = 'mission-reward-chips';
+      foot.innerHTML = `
+        <div class="mission-reward-tags">
+          <span class="reward-preview-pill">+${ch.rewardCoins.toLocaleString()} 🪙</span>
+          <span class="reward-preview-pill">+${ch.rewardKeys} 🔑</span>
+          <span class="reward-preview-pill">+${ch.rewardXp} XP</span>
+        </div>
+      `;
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'pill-action-btn';
+      btn.style.inlineSize = 'auto';
+      const ready = ch.completed && !ch.claimed;
+      btn.textContent = ch.claimed
+        ? 'CLAIMED ✓'
+        : ready
+          ? 'CLAIM REWARD'
+          : `${Math.floor((pct / ch.goal) * 100)}%`;
+      btn.disabled = !ready;
+      btn.addEventListener('click', () => {
+        if (!ready) return;
+        const claimRes = claimDailyChallenge(this.save, ch.id);
+        if (!claimRes.ok) return;
+        this._persistSave();
+        if (this.onlineClient?.isSignedIn?.()) {
+          this.onlineClient
+            .syncDailyChallenges({
+              dateKey: this.save.dailyChallenges?.dateKey,
+              claimChallengeId: ch.id,
+            })
+            .catch(() => {});
+        }
+        this.audio.playReward();
+        this.refreshAllMenus();
+        this._renderMissionsContent(ch.id);
+        if (claimRes.levelResult?.leveledUp) {
+          this._triggerLevelUpCelebration(claimRes.levelResult, { inRun: false });
+        } else if (claimRes.achievements?.length) {
+          const a = claimRes.achievements[0];
+          this._showReward(a.icon, `Achievement: ${a.name}`, a.rewardText);
+        }
+      });
+      foot.appendChild(btn);
+      card.appendChild(foot);
+      dcWrap.appendChild(card);
+    }
+    this.els.missionsList.appendChild(dcWrap);
+
+    // Daily Missions Set (Tiered Multiplier Loop)
+    const dailyDone = this.save.missions.filter((m) => m.completed).length;
+    const dailyBanner = document.createElement('div');
+    dailyBanner.className = 'mission-set-banner';
+    dailyBanner.innerHTML = `
+      <div>
+        <div style="font-weight:900;font-size:0.92rem;">Mission Set #${this.save.missionTier} (${dailyDone}/3 Done)</div>
+        <div class="card-sub-desc">Complete all 3 to unlock Set Bonus: +1x Multiplier · +300 🪙 · +60 XP</div>
+      </div>
+      <div style="font-size:1.55rem;" aria-hidden="true">🎯</div>
+    `;
+    this.els.missionsList.appendChild(dailyBanner);
 
     for (const m of this.save.missions) {
       const card = document.createElement('div');
-      card.className = 'mission-card';
+      card.className = `mission-card ${m.completed ? 'is-completed is-just-claimed' : ''}`;
       const pct = Math.min(m.target, m.progress);
       card.innerHTML = `
         <div class="mission-top">
-          <span>${m.completed ? '✅' : '🎯'} ${m.label}</span>
-          <span>${Math.floor(pct)} / ${m.target}</span>
+          <span>${m.completed ? '✅' : '🎯'} ${escapeHtml(m.label)}</span>
+          <span>${Math.floor(pct).toLocaleString()} / ${m.target.toLocaleString()}</span>
         </div>
         <progress class="mission-progress" max="${m.target}" value="${pct}"></progress>
+        <div class="mission-reward-chips">
+          <div class="mission-reward-tags">
+            <span class="reward-preview-pill">Set +1x Mult</span>
+            <span class="reward-preview-pill">+300 🪙 Set Bonus</span>
+            <span class="reward-preview-pill">+60 XP</span>
+          </div>
+          <span class="reward-preview-pill">${m.completed ? 'Completed ✓' : `${Math.floor((pct / m.target) * 100)}%`}</span>
+        </div>
       `;
       this.els.missionsList.appendChild(card);
     }
-    this.els.missionsDialog.showModal();
   }
 
   openEvents(tab = null) {
@@ -2202,6 +3959,63 @@ export class UIManager {
     }
 
     if (this.eventTab === 'modes') {
+      const atmHead = document.createElement('div');
+      atmHead.className = 'shop-section-bar';
+      atmHead.textContent = 'Weather & Time Conditions';
+      this.els.eventsList.appendChild(atmHead);
+
+      const envCard = document.createElement('div');
+      envCard.className = 'env-selector-card';
+
+      const wLabel = document.createElement('div');
+      wLabel.className = 'card-sub-desc';
+      wLabel.textContent = 'Weather';
+      const wRow = document.createElement('div');
+      wRow.className = 'env-chip-row';
+      for (const wKey of VALID_WEATHER_MODES) {
+        const active = (this.save.weatherMode || 'auto') === wKey;
+        const meta = wKey === 'auto' ? { icon: '🔄', label: 'Dynamic' } : WEATHER_PRESETS[wKey];
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `env-chip-btn ${active ? 'is-active' : ''}`;
+        btn.textContent = `${meta.icon} ${meta.label}`;
+        btn.addEventListener('click', () => {
+          this.save.weatherMode = wKey;
+          this._persistSave();
+          this.audio.playClick();
+          this.handlers.onWeatherChanged?.(wKey);
+          this.refreshAllMenus();
+          this._renderEventsContent();
+        });
+        wRow.appendChild(btn);
+      }
+
+      const tLabel = document.createElement('div');
+      tLabel.className = 'card-sub-desc';
+      tLabel.textContent = 'Time of Day';
+      const tRow = document.createElement('div');
+      tRow.className = 'env-chip-row';
+      for (const tKey of VALID_TIME_MODES) {
+        const active = (this.save.timeMode || 'auto') === tKey;
+        const meta = tKey === 'auto' ? { icon: '🕒', label: 'Auto Cycle' } : TIME_PRESETS[tKey];
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `env-chip-btn ${active ? 'is-active' : ''}`;
+        btn.textContent = `${meta.icon} ${meta.label}`;
+        btn.addEventListener('click', () => {
+          this.save.timeMode = tKey;
+          this._persistSave();
+          this.audio.playClick();
+          this.handlers.onTimeChanged?.(tKey);
+          this.refreshAllMenus();
+          this._renderEventsContent();
+        });
+        tRow.appendChild(btn);
+      }
+
+      envCard.append(wLabel, wRow, tLabel, tRow);
+      this.els.eventsList.appendChild(envCard);
+
       const cityHead = document.createElement('div');
       cityHead.className = 'shop-section-bar';
       cityHead.textContent = 'World Tour Cities';
@@ -2225,6 +4039,11 @@ export class UIManager {
         btn.disabled = active;
         btn.addEventListener('click', () => {
           this.save.activeCity = city.id;
+          ensureProgressionState(this.save);
+          if (!this.save.visitedCities.includes(city.id)) {
+            this.save.visitedCities.push(city.id);
+          }
+          this._evaluateAndNotifyAchievements({ inRun: false });
           this._persistSave();
           this.audio.playPowerUp();
           this.handlers.onCityChanged?.(city);
@@ -2462,22 +4281,40 @@ export class UIManager {
         m.progress = Math.min(m.target, m.progress + amount);
         if (m.progress >= m.target) {
           m.completed = true;
+          this._recordRunAchievement('✅', m.label);
           this._showHudToast(`✅ Mission Done: ${m.label}`);
         }
       }
     }
 
-    if (this.save.missions.every((m) => m.completed)) {
-      this.save.missionTier += 1;
-      if (this.save.baseMultiplier < 30) {
-        this.save.baseMultiplier += 1;
+    for (const wm of this.save.weeklyMissions || []) {
+      if (wm.completed) continue;
+      if (wm.id === eventId) {
+        wm.progress = Math.min(wm.target, wm.progress + amount);
+        if (wm.progress >= wm.target) {
+          wm.completed = true;
+          this._recordRunAchievement('📅', wm.label);
+          this._showHudToast(`📅 Weekly Goal Ready: ${wm.label}`);
+        }
       }
-      this.save.totalCoins += 300;
-      this.grantSeasonXp(60);
-      this.save.missions = generateMissionSet(this.save.missionTier);
-      this.audio.playReward();
-      this._showHudToast(`🌟 Set Complete! +1x Multiplier, +60 XP & +300 Coins!`);
     }
+
+    this._syncMissionCompletionsDelta();
+    this._checkMissionSetComplete();
+  }
+
+  _checkMissionSetComplete() {
+    if (!this.save.missions.every((m) => m.completed)) return false;
+    this.save.missionTier += 1;
+    if (this.save.baseMultiplier < 30) {
+      this.save.baseMultiplier += 1;
+    }
+    this.save.totalCoins += 300;
+    this.grantSeasonXp(60);
+    this.save.missions = generateMissionSet(this.save.missionTier);
+    this.audio.playReward();
+    this._showHudToast('🌟 Set Complete! +1x Multiplier, +60 XP & +300 Coins!');
+    return true;
   }
 
   addKeyReward(count) {
@@ -2513,40 +4350,84 @@ export class UIManager {
   }
 
   updateHud(snapshot) {
-    this.els.hudScore.textContent = snapshot.score.toLocaleString();
-    this.els.hudCoins.textContent = String(snapshot.coins);
-    this.els.hudBoards.textContent = String(this.save.hoverboards);
-    this.els.btnHudBoard.disabled = this.save.hoverboards <= 0;
+    const prev = this._hudLast || (this._hudLast = {});
+    const scoreText = snapshot.score.toLocaleString();
+    if (prev.scoreText !== scoreText) {
+      prev.scoreText = scoreText;
+      this.els.hudScore.textContent = scoreText;
+    }
+    const coinsText = String(snapshot.coins);
+    if (prev.coinsText !== coinsText) {
+      prev.coinsText = coinsText;
+      this.els.hudCoins.textContent = coinsText;
+    }
+    const boardsCount = this.save.hoverboards;
+    if (prev.boardsCount !== boardsCount) {
+      prev.boardsCount = boardsCount;
+      this.els.hudBoards.textContent = String(boardsCount);
+      this.els.btnHudBoard.disabled = boardsCount <= 0;
+    }
 
-    if (snapshot.cameraModeLabel) {
+    if (snapshot.cameraModeLabel && prev.camLabel !== snapshot.cameraModeLabel) {
+      prev.camLabel = snapshot.cameraModeLabel;
       this.els.btnHudCamera.textContent = `📷 ${snapshot.cameraModeLabel}`;
+    }
+    if (this.els.hudFpsPill) {
+      const showFps = Boolean(this.save.showFpsCounter);
+      if (prev.showFps !== showFps) {
+        prev.showFps = showFps;
+        this.els.hudFpsPill.hidden = !showFps;
+      }
+      if (showFps) {
+        const tierLabel = String(snapshot.qualityTier || snapshot.qualityMode || 'high').toUpperCase();
+        const fpsText = `${Math.round(snapshot.fps || 60)} FPS · ${tierLabel}`;
+        if (prev.fpsText !== fpsText) {
+          prev.fpsText = fpsText;
+          this.els.hudFpsPill.textContent = fpsText;
+        }
+      }
     }
 
     // Focus meter & vignette
     const pct = Math.round(snapshot.focusCharge || 0);
-    this.els.hudFocusBar.value = pct;
-    this.els.hudFocusLabel.textContent = snapshot.focusActive
-      ? 'ACTIVE!'
-      : pct >= 100
-        ? 'READY (F)'
-        : `${pct}%`;
-    this.els.btnHudFocus.disabled = pct < 100 && !snapshot.focusActive;
-    this.els.btnHudFocus.classList.toggle('is-ready', pct >= 100 && !snapshot.focusActive);
-    this.els.btnHudFocus.classList.toggle('is-active', Boolean(snapshot.focusActive));
-    this.els.focusVignette.hidden = !snapshot.focusActive;
+    const focusActive = Boolean(snapshot.focusActive);
+    if (prev.focusPct !== pct || prev.focusActive !== focusActive) {
+      prev.focusPct = pct;
+      prev.focusActive = focusActive;
+      this.els.hudFocusBar.value = pct;
+      this.els.hudFocusLabel.textContent = focusActive
+        ? 'ACTIVE!'
+        : pct >= 100
+          ? 'READY (F)'
+          : `${pct}%`;
+      this.els.btnHudFocus.disabled = pct < 100 && !focusActive;
+      this.els.btnHudFocus.classList.toggle('is-ready', pct >= 100 && !focusActive);
+      this.els.btnHudFocus.classList.toggle('is-active', focusActive);
+      this.els.focusVignette.hidden = !focusActive;
+    }
     if (this.els.speedFxLayer) {
       const fxIntensity = snapshot.isJetpack
-        ? 1.0
-        : Math.min(1, Math.max(0, (snapshot.speedRatio || 0) * 0.9 + (snapshot.focusActive ? 0.35 : 0)));
-      this.els.speedFxLayer.style.setProperty('--fx-intensity', fxIntensity.toFixed(3));
-      this.els.speedFxLayer.classList.toggle('is-jetpack', Boolean(snapshot.isJetpack));
+        ? '1.000'
+        : Math.min(1, Math.max(0, (snapshot.speedRatio || 0) * 0.9 + (focusActive ? 0.35 : 0))).toFixed(2);
+      if (prev.fxIntensity !== fxIntensity) {
+        prev.fxIntensity = fxIntensity;
+        this.els.speedFxLayer.style.setProperty('--fx-intensity', fxIntensity);
+      }
+      const isJet = Boolean(snapshot.isJetpack);
+      if (prev.isJet !== isJet) {
+        prev.isJet = isJet;
+        this.els.speedFxLayer.classList.toggle('is-jetpack', isJet);
+      }
     }
 
-    this.els.hudMultiplier.textContent = `${snapshot.multiplier}x`;
-    this.els.hudMultiplier.classList.toggle(
-      'is-boosted',
-      snapshot.multiplier > this.save.baseMultiplier + this.getPermanentAlbumBonus()
-    );
+    const multText = `${snapshot.multiplier}x`;
+    const isBoosted = snapshot.multiplier > this.save.baseMultiplier + this.getPermanentAlbumBonus();
+    if (prev.multText !== multText || prev.isBoosted !== isBoosted) {
+      prev.multText = multText;
+      prev.isBoosted = isBoosted;
+      this.els.hudMultiplier.textContent = multText;
+      this.els.hudMultiplier.classList.toggle('is-boosted', isBoosted);
+    }
     if (this.els.hudModePill) {
       const modeId = snapshot.runMode || 'classic';
       const parts = [];
@@ -2560,11 +4441,39 @@ export class UIManager {
       if (snapshot.isJackpot) {
         parts.push('💎 JACKPOT 2x!');
       }
-      this.els.hudModePill.hidden = parts.length === 0;
-      if (parts.length > 0) this.els.hudModePill.textContent = parts.join(' · ');
+      if (snapshot.secretRouteRemaining > 0) {
+        parts.push(`🌀 SECRET ROUTE · ${Math.ceil(snapshot.secretRouteRemaining)}s`);
+      }
+      const modeText = parts.join(' · ');
+      if (prev.modeText !== modeText) {
+        prev.modeText = modeText;
+        this.els.hudModePill.hidden = parts.length === 0;
+        if (parts.length > 0) this.els.hudModePill.textContent = modeText;
+      }
     }
-    this.els.stumbleBanner.hidden = !snapshot.stumbleDanger;
-    if (snapshot.stumbleDanger && this.els.hudStumbleBar) {
+    if (this.els.hudGhostPill) {
+      const d = snapshot.ghostDeltaMeters;
+      const ghostKey = typeof d === 'number' && Number.isFinite(d) ? d.toFixed(1) : 'none';
+      if (prev.ghostKey !== ghostKey) {
+        prev.ghostKey = ghostKey;
+        if (ghostKey !== 'none') {
+          const ahead = d >= 0;
+          const text = `👻 ${ahead ? '+' : '-'}${Math.abs(d).toFixed(1)}m ${ahead ? 'AHEAD' : 'BEHIND'}`;
+          this.els.hudGhostPill.hidden = false;
+          this.els.hudGhostPill.textContent = text;
+          this.els.hudGhostPill.classList.toggle('is-ahead', ahead);
+          this.els.hudGhostPill.classList.toggle('is-behind', !ahead);
+        } else {
+          this.els.hudGhostPill.hidden = true;
+        }
+      }
+    }
+    const stumbleDanger = Boolean(snapshot.stumbleDanger);
+    if (prev.stumbleDanger !== stumbleDanger) {
+      prev.stumbleDanger = stumbleDanger;
+      this.els.stumbleBanner.hidden = !stumbleDanger;
+    }
+    if (stumbleDanger && this.els.hudStumbleBar) {
       this.els.hudStumbleBar.max = snapshot.stumbleWindow || 4;
       this.els.hudStumbleBar.value = Math.max(0, snapshot.stumbleTimer || 0);
     }
@@ -2572,6 +4481,23 @@ export class UIManager {
     // Track daily distance & board-challenge progress live
     const distDelta = Math.max(0, snapshot.distance - this.lastRunDistDelta);
     this.lastRunDistDelta = snapshot.distance;
+    if (distDelta > 0) {
+      const doneDailyDist = advanceDailyChallenge(this.save, 'distance', distDelta);
+      if (doneDailyDist && !this._notifiedDailyChallengeIds.has(doneDailyDist.id)) {
+        this._notifiedDailyChallengeIds.add(doneDailyDist.id);
+        this._showToastBanner(`${doneDailyDist.icon} ${doneDailyDist.title} Ready! Claim in Missions!`);
+      }
+      for (const wm of this.save.weeklyMissions || []) {
+        if (!wm.completed && wm.id === 'distance') {
+          wm.progress = Math.min(wm.target, (wm.progress || 0) + distDelta);
+          if (wm.progress >= wm.target) {
+            wm.completed = true;
+            this._showHudToast(`📅 Weekly Goal Ready: ${wm.label}`);
+          }
+        }
+      }
+    }
+
     if (distDelta > 0 && this.save.daily) {
       const dd = this.save.daily.dailyDistance;
       if (dd && !dd.claimed) {
@@ -2623,14 +4549,8 @@ export class UIManager {
         }
       }
     }
-    if (this.save.missions.every((m) => m.completed)) {
-      this.save.missionTier += 1;
-      if (this.save.baseMultiplier < 30) this.save.baseMultiplier += 1;
-      this.save.totalCoins += 300;
-      this.save.missions = generateMissionSet(this.save.missionTier);
-      this.audio.playReward();
-      this._showHudToast(`🌟 Set Complete! +1x Multiplier & +300 Coins!`);
-    }
+    this._syncMissionCompletionsDelta();
+    this._checkMissionSetComplete();
 
     const activeIds = new Set(snapshot.powerUps.map((p) => p.id));
     for (const [id, entry] of this.powerUpCards.entries()) {
@@ -2660,13 +4580,29 @@ export class UIManager {
 
         card.append(head, progress);
         this.els.hudPowerUps.appendChild(card);
-        entry = { card, progress, timeEl };
+        entry = { card, progress, timeEl, lastTimeStr: '', lastExpiring: null };
         this.powerUpCards.set(item.id, entry);
       }
-      entry.progress.max = item.max;
-      entry.progress.value = item.remaining;
-      entry.timeEl.textContent = `${item.remaining.toFixed(1)}s`;
+      const nextTimeStr = `${item.remaining.toFixed(1)}s`;
+      const isExpiring = Boolean(item.expiring);
+      if (entry.lastTimeStr !== nextTimeStr) {
+        entry.lastTimeStr = nextTimeStr;
+        entry.progress.max = item.max;
+        entry.progress.value = item.remaining;
+        entry.timeEl.textContent = nextTimeStr;
+      }
+      if (entry.lastExpiring !== isExpiring) {
+        entry.lastExpiring = isExpiring;
+        entry.card.classList.toggle('is-expiring', isExpiring);
+      }
     }
+  }
+
+  dispose() {
+    this._abortController?.abort();
+    this.syncManager?.dispose();
+    this._stopReviveCountdown();
+    this._clearShopFeedback();
   }
 
   showPauseDialog() {
@@ -2677,13 +4613,24 @@ export class UIManager {
     if (this.els.pauseDialog.open) this.els.pauseDialog.close();
   }
 
+  openControlsGuide() {
+    this.audio.playClick();
+    if (this.els.controlsDialog && !this.els.controlsDialog.open) {
+      this.els.controlsDialog.showModal();
+    }
+  }
+
   isAnyDialogOpen() {
     return (
       this.els.shopDialog.open ||
       this.els.missionsDialog.open ||
       this.els.eventsDialog.open ||
       this.els.settingsDialog.open ||
+      Boolean(this.els.controlsDialog?.open) ||
       Boolean(this.els.backupDialog?.open) ||
+      Boolean(this.els.profileDialog?.open) ||
+      Boolean(this.els.leaderboardDialog?.open) ||
+      Boolean(this.els.confirmDialog?.open) ||
       this.els.rewardDialog.open ||
       this.els.pauseDialog.open ||
       this.els.gameoverDialog.open ||
@@ -2804,14 +4751,55 @@ export class UIManager {
     this.els.shareDialog.showModal();
   }
 
-  showGameOver({ score, coins, distance, revivesUsed, modeId = 'classic', timedComplete = false, highlightDataUrl = null, highlightCaption = '' }) {
+  showGameOver({
+    score,
+    coins,
+    distance,
+    revivesUsed,
+    nearMisses = 0,
+    maxNearMissCombo = 0,
+    durationSec = undefined,
+    modeId = 'classic',
+    timedComplete = false,
+    highlightDataUrl = null,
+    highlightCaption = '',
+  }) {
+    ensureProgressionState(this.save);
     const newCoins = Math.max(0, coins - this.creditedRunCoins);
     this.creditedRunCoins = coins;
+    const deltaDist = Math.max(0, distance - (this.creditedRunDistance || 0));
+    this.creditedRunDistance = Math.max(this.creditedRunDistance || 0, distance);
     this.save.totalCoins += newCoins;
-    this.save.stats.totalDistance += distance;
+    this.save.stats.lifetimeCoins = (this.save.stats.lifetimeCoins || 0) + newCoins;
+    this.save.stats.totalDistance += deltaDist;
     this.save.stats.bestDistance = Math.max(this.save.stats.bestDistance || 0, distance);
+    if (maxNearMissCombo > 0) {
+      this.save.stats.maxNearMissCombo = Math.max(this.save.stats.maxNearMissCombo || 0, maxNearMissCombo);
+    }
+    if (!this.runCountedCompleted) {
+      this.save.stats.runsCompleted = (this.save.stats.runsCompleted || 0) + 1;
+      const charId = this.save.equippedCharacter || 'jake';
+      this.save.charUsage[charId] = (this.save.charUsage[charId] || 0) + 1;
+      this.runCountedCompleted = true;
+    }
 
-    this.grantSeasonXp(Math.max(15, Math.min(240, Math.round(distance * 0.08 + coins * 0.35))));
+    const verifiedXp = calculateVerifiedRunXp({
+      distance,
+      coins,
+      score,
+      nearMisses,
+      missionsCompletedThisRun: this.runMissionsCompletedCount || 0,
+      durationSec,
+      timedComplete,
+    });
+    const deltaXp = Math.max(0, verifiedXp.totalXp - (this.creditedRunXp || 0));
+    this.creditedRunXp = Math.max(this.creditedRunXp || 0, verifiedXp.totalXp);
+    const lvRes = this.grantSeasonXp(deltaXp, 'run', null, { suppressModal: true });
+    const achRes = this._evaluateAndNotifyAchievements({ inRun: false, suppressModal: true });
+    const totalXpThisRun = Math.max(verifiedXp.totalXp, this.runXpGained || 0);
+    const lp = getLevelProgress(this.save.playerXp);
+    const leveledUpThisRun = Boolean(lvRes?.leveledUp || achRes?.levelResult?.leveledUp);
+
     if (modeId === 'rooftop' && distance >= 120) {
       this.unlockSticker('stk_rooftop');
     }
@@ -2819,14 +4807,59 @@ export class UIManager {
     if (!this.save.modeBestScores) this.save.modeBestScores = {};
     this.save.modeBestScores[modeId] = Math.max(this.save.modeBestScores[modeId] || 0, score);
 
-    const isNewBest = score > this.save.highScore;
-    if (isNewBest) this.save.highScore = score;
-    this._persistSave();
+    const prevBest = this.save.highScore;
+    const isNewBest = score > prevBest;
+    if (isNewBest) {
+      this.save.highScore = score;
+      this._recordRunAchievement('🏆', 'New Personal Best!');
+      this.audio.playVictory?.();
+    }
+    if (this.save.stats.runsCompleted === 1) {
+      this._recordRunAchievement('🎉', 'First Subway Run');
+    }
+    if (distance >= 500) {
+      this._recordRunAchievement('⚡', '500m Track Sprinter');
+    }
+    if (coins >= 100) {
+      this._recordRunAchievement('🪙', '100 Coin Haul');
+    }
+    if (timedComplete) {
+      this._recordRunAchievement('⏱️', 'Run Mode Completed');
+    }
+    if (leveledUpThisRun) {
+      this._recordRunAchievement('⬆️', `Level Up! LV ${lp.level}`);
+    }
 
-    this.lastRunStats = { score, coins, distance, isNewBest };
+    this._persistSave();
+    if (this.onlineClient?.isSignedIn?.() && (score > 0 || distance > 0)) {
+      const totalMult = this.save.baseMultiplier + this.getPermanentAlbumBonus();
+      this.onlineClient
+        .submitRun({
+          score,
+          distance,
+          coins,
+          nearMisses,
+          durationSec: Math.max(0, Math.floor(Number(durationSec) || 0)),
+          multiplier: Math.max(1, Math.min(50, totalMult)),
+          modeId,
+          cityId: this.save.activeCity || 'mumbai',
+          runToken: this.runToken || undefined,
+        })
+        .catch(() => {});
+      this.onlineClient.syncAchievements(this.save).catch(() => {});
+    }
+    this.syncManager?.syncNow?.().catch?.(() => {});
+
+    this.lastRunStats = { score, coins, distance, isNewBest, xpEarned: totalXpThisRun, level: lp.level };
 
     if (this.els.gameoverTitle) {
       this.els.gameoverTitle.textContent = timedComplete ? 'Mode Complete!' : 'Run Finished!';
+    }
+    if (this.els.goPbLine) {
+      const lvLabel = `LV ${lp.level} (${lp.currentLevelXp}/${lp.requiredForNext} XP)`;
+      this.els.goPbLine.textContent = isNewBest
+        ? `🔥 Beat previous PB (${prevBest.toLocaleString()}) · ${lvLabel}`
+        : `Personal Best: ${this.save.highScore.toLocaleString()} · ${lvLabel}`;
     }
     this.els.newBestBadge.hidden = !isNewBest;
     if (this.els.goHighlightWrap && this.els.goHighlightImg) {
@@ -2841,8 +4874,22 @@ export class UIManager {
       }
     }
     this.els.goScore.textContent = score.toLocaleString();
-    this.els.goCoins.textContent = String(coins);
+    this.els.goCoins.textContent = coins.toLocaleString();
     this.els.goDistance.textContent = `${distance}m`;
+    if (this.els.goXp) {
+      this.els.goXp.textContent = `+${totalXpThisRun} XP`;
+    }
+    if (this.els.goAchievementsWrap && this.els.goAchievementsList) {
+      const achs = (this.runAchievements || []).slice(0, 6);
+      this.els.goAchievementsList.replaceChildren();
+      this.els.goAchievementsWrap.hidden = achs.length === 0;
+      for (const ach of achs) {
+        const chip = document.createElement('span');
+        chip.className = 'go-ach-chip';
+        chip.innerHTML = `<span aria-hidden="true">${escapeHtml(ach.icon)}</span><span>${escapeHtml(ach.name)}</span>`;
+        this.els.goAchievementsList.appendChild(chip);
+      }
+    }
 
     const keyCost = Math.pow(2, revivesUsed);
     const coinCost = 200 * Math.pow(2, revivesUsed);
